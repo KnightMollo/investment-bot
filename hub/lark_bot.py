@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+from collections import deque
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import lark_oapi as lark
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from lark_oapi.api.im.v1 import (
+    CreateMessageRequest,
+    CreateMessageRequestBody,
+    P2ImMessageReceiveV1,
+)
+
+from .config import Settings
+from .governance import get_due_governance_alerts
+from .llm import build_llm
+from .skills.investment import InvestmentSkill
+from .store import HubStore
+
+logger = logging.getLogger(__name__)
+NY_TZ = ZoneInfo("America/New_York")
+
+
+class PersonalHubBot:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = HubStore(settings.db_path)
+        self.investment = InvestmentSkill(settings)
+        self._seen_ids: deque[str] = deque(maxlen=500)
+        self._seen_lock = threading.Lock()
+        self._provider_override: str | None = self.store.get_kv("llm_provider_override")
+
+        domain = lark.FEISHU_DOMAIN if settings.lark_domain == "feishu" else lark.LARK_DOMAIN
+        self.domain = domain
+        self.api_client = (
+            lark.Client.builder()
+            .app_id(settings.lark_app_id)
+            .app_secret(settings.lark_app_secret)
+            .domain(domain)
+            .log_level(lark.LogLevel.INFO)
+            .build()
+        )
+        self.scheduler = BackgroundScheduler(timezone=NY_TZ)
+
+    @property
+    def active_provider(self) -> str:
+        return self._provider_override or self.settings.llm_provider
+
+    def _send_card(self, chat_id: str, title: str, markdown_body: str, header_color: str = "blue") -> None:
+        # Split on horizontal rules so each section gets a clean native Lark divider
+        sections = [s.strip() for s in re.split(r"\n\s*---+\s*\n", markdown_body[:12000]) if s.strip()]
+        elements: list[dict] = []
+        for idx, section in enumerate(sections):
+            if idx > 0:
+                elements.append({"tag": "hr"})
+            elements.append({"tag": "markdown", "content": section})
+
+        card = {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": header_color,
+            },
+            "body": {"elements": elements or [{"tag": "markdown", "content": markdown_body[:12000]}]},
+        }
+        req = (
+            CreateMessageRequest.builder()
+            .receive_id_type("chat_id")
+            .request_body(
+                CreateMessageRequestBody.builder()
+                .receive_id(chat_id)
+                .msg_type("interactive")
+                .content(json.dumps(card, ensure_ascii=False))
+                .build()
+            )
+            .build()
+        )
+        resp = self.api_client.im.v1.message.create(req)
+        if not resp.success():
+            logger.warning("Card send failed (%s: %s); falling back to text", resp.code, resp.msg)
+            self._send_text(chat_id, f"{title}\n\n{markdown_body}")
+
+    def _send_text(self, chat_id: str, text: str) -> None:
+        req = (
+            CreateMessageRequest.builder()
+            .receive_id_type("chat_id")
+            .request_body(
+                CreateMessageRequestBody.builder()
+                .receive_id(chat_id)
+                .msg_type("text")
+                .content(json.dumps({"text": text[:4000]}, ensure_ascii=False))
+                .build()
+            )
+            .build()
+        )
+        resp = self.api_client.im.v1.message.create(req)
+        if not resp.success():
+            logger.error("Failed to send text message: code=%s msg=%s", resp.code, resp.msg)
+
+    def _pick_header_color(self, content: str) -> str:
+        if "🔴" in content:
+            return "red"
+        if "🟡" in content:
+            return "orange"
+        if "🟢" in content:
+            return "green"
+        return "blue"
+
+    def _send_governance_alerts_if_due(self, chat_id: str, today_et: str) -> None:
+        alerts = get_due_governance_alerts()
+        if not alerts:
+            return
+        if self.store.get_kv("last_governance_alert_date") == today_et:
+            return
+        lines = ["🗓️ **固定治理日历提醒**"]
+        for a in alerts:
+            badge = "今天到期" if a["days_left"] == 0 else f"距今 {a['days_left']} 天"
+            lines.append(f"- **[{badge} · {a['date']}] {a['title']}**：{a['detail']}")
+        self._send_card(chat_id, f"治理日历提醒 · {today_et}", "\n".join(lines), header_color="purple")
+        self.store.set_kv("last_governance_alert_date", today_et)
+
+    def run_and_send_brief(self, chat_id: str, force_llm: bool = False, scheduled: bool = False) -> None:
+        today_et = datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        if scheduled:
+            self._send_governance_alerts_if_due(chat_id, today_et)
+            if not self.investment.is_nyse_trading_day():
+                logger.info("NYSE closed today (%s); skipping scheduled brief.", today_et)
+                return
+            if self.store.get_kv("last_scheduled_brief_date") == today_et:
+                logger.info("Scheduled brief already sent for %s; skipping.", today_et)
+                return
+
+        try:
+            snapshot = self.investment.fetch_snapshot()
+            radar = self.investment.fetch_market_radar()
+            llm = build_llm(self.settings, self._provider_override)
+            card_md = self.investment.generate_card(snapshot, llm, force_llm=force_llm, radar=radar)
+            self.store.save_daily_premarket(today_et, snapshot, card_md)
+            color = self._pick_header_color(card_md)
+            self._send_card(chat_id, f"美股盘前执行卡片 · {today_et}", card_md, header_color=color)
+            self.store.add_message(chat_id, "assistant", f"[盘前卡片 {today_et}]\n{card_md}")
+            if scheduled:
+                self.store.set_kv("last_scheduled_brief_date", today_et)
+        except Exception as exc:
+            logger.exception("Failed to generate/send premarket brief")
+            self._send_card(
+                chat_id,
+                f"🔴 盘前脚本/模型异常 · {today_et}",
+                f"生成今日盘前卡片时出错：\n```\n{exc}\n```",
+                header_color="red",
+            )
+
+    def run_and_send_aftermarket(self, chat_id: str, force_llm: bool = False, scheduled: bool = False) -> None:
+        today_et = datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        if scheduled:
+            if not self.investment.is_nyse_trading_day():
+                logger.info("NYSE closed today (%s); skipping scheduled aftermarket summary.", today_et)
+                return
+            if self.store.get_kv("last_scheduled_aftermarket_date") == today_et:
+                logger.info("Scheduled aftermarket summary already sent for %s; skipping.", today_et)
+                return
+
+        try:
+            am_snapshot = self.investment.fetch_aftermarket_snapshot(target_date=today_et, weekly=False)
+            premarket_ctx = self.store.get_daily_premarket(today_et)
+            history = self.store.recent_messages(chat_id, limit=8)
+            llm = build_llm(self.settings, self._provider_override)
+            card_md = self.investment.generate_aftermarket_card(
+                am_snapshot, premarket_ctx, history, llm, force_llm=force_llm
+            )
+            self.store.save_daily_aftermarket(today_et, am_snapshot, card_md)
+            color = "orange" if ("⚠️" in card_md or "偏差" in card_md) else "indigo"
+            self._send_card(chat_id, f"美股收盘复盘总结 · {today_et}", card_md, header_color=color)
+            self.store.add_message(chat_id, "assistant", f"[收盘复盘 {today_et}]\n{card_md}")
+            if scheduled:
+                self.store.set_kv("last_scheduled_aftermarket_date", today_et)
+        except Exception as exc:
+            logger.exception("Failed to generate/send aftermarket summary")
+            self._send_card(
+                chat_id,
+                f"🔴 盘后总结生成异常 · {today_et}",
+                f"生成今日收盘复盘时出错：\n```\n{exc}\n```",
+                header_color="red",
+            )
+
+    def run_and_send_weekly(self, chat_id: str, scheduled: bool = False) -> None:
+        today_et = datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        if scheduled and self.store.get_kv("last_scheduled_weekly_date") == today_et:
+            logger.info("Scheduled weekly digest already sent for %s; skipping.", today_et)
+            return
+
+        try:
+            weekly_snapshot = self.investment.fetch_aftermarket_snapshot(target_date=today_et, weekly=True)
+            llm = build_llm(self.settings, self._provider_override)
+            card_md = self.investment.generate_weekly_card(weekly_snapshot, llm)
+            self._send_card(chat_id, f"每周投资周报 · {today_et}", card_md, header_color="blue")
+            self.store.add_message(chat_id, "assistant", f"[每周周报 {today_et}]\n{card_md}")
+            if scheduled:
+                self.store.set_kv("last_scheduled_weekly_date", today_et)
+        except Exception as exc:
+            logger.exception("Failed to generate/send weekly digest")
+            self._send_card(
+                chat_id,
+                f"🔴 每周周报生成异常 · {today_et}",
+                f"生成周报时出错：\n```\n{exc}\n```",
+                header_color="red",
+            )
+
+    def _handle_text_async(self, chat_id: str, raw_text: str) -> None:
+        # Strip @bot mention placeholders like @_user_1
+        text = re.sub(r"@_user_\d+\s*", "", raw_text).strip()
+        if not text:
+            return
+
+        lower = text.lower()
+        if lower in {"/help", "help", "帮助"}:
+            self._send_text(
+                chat_id,
+                "可用指令：\n"
+                "• /brief [force] — 生成盘前执行卡片（含市场事件雷达；加 force 强制深度审计）\n"
+                "• /summary [force] — 生成今日收盘复盘总结（复用当日盘前上下文；别名 /aftermarket）\n"
+                "• /radar — 立即查看今日市场事件雷达（日历结构日 + 免费财经 RSS）\n"
+                "• /weekly — 生成过去 7 天每周投资周报（含 Lab 纸面策略进度）\n"
+                "• /idea <内容> | /idea list — 记录策略灵感（自动查 Research/ 去重）或查看历史灵感\n"
+                "• /status — 秒查当前净值、袖套偏离与 flags（不调模型）\n"
+                "• /provider [copilot_cli|deepseek] — 查看或实时切换 LLM 后端\n"
+                "• /chatid — 查看当前会话 ID\n"
+                "• /reset — 清空当前会话的追问历史\n"
+                "• 直接发任意问题 — 基于今日盘前/盘后快照与 Research/ 进行多轮追问",
+            )
+            return
+
+        if lower == "/chatid":
+            self._send_text(chat_id, f"当前会话 chat_id：\n{chat_id}\n\n可填入 .env 的 LARK_DEFAULT_CHAT_ID。")
+            return
+
+        if lower == "/reset":
+            self.store.clear_chat(chat_id)
+            self._send_text(chat_id, "✅ 已清空本会话的追问上下文。")
+            return
+
+        if lower.startswith("/provider"):
+            parts = text.split()
+            if len(parts) == 1:
+                self._send_text(
+                    chat_id,
+                    f"当前 LLM 后端：`{self.active_provider}`\n"
+                    "可发送 `/provider copilot_cli` 或 `/provider deepseek` 切换。",
+                )
+                return
+            target = parts[1].strip().lower()
+            try:
+                build_llm(self.settings, target)
+            except Exception as exc:
+                self._send_text(chat_id, f"❌ 无法切换到 `{target}`：{exc}")
+                return
+            self._provider_override = target
+            self.store.set_kv("llm_provider_override", target)
+            self._send_text(chat_id, f"✅ 已切换 LLM 后端为：`{target}`")
+            return
+
+        if lower == "/status":
+            self._send_text(chat_id, "⏳ 正在拉取最新账户与信号快照...")
+            try:
+                snapshot = self.investment.fetch_snapshot()
+                self.store.set_kv("latest_snapshot", snapshot)
+                self._send_card(chat_id, "实时账户与信号快照", self.investment.format_quick_status(snapshot))
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 拉取快照失败：{exc}")
+            return
+
+        if lower == "/radar":
+            try:
+                radar = self.investment.fetch_market_radar()
+                self._send_card(chat_id, "今日市场事件雷达", self.investment.format_radar_card(radar), header_color="turquoise")
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 拉取市场雷达失败：{exc}")
+            return
+
+        if lower.startswith("/brief"):
+            force = "force" in lower.split()
+            self._send_text(chat_id, f"⏳ 正在运行盘前快照与事件雷达（后端: {self.active_provider}）...")
+            self.run_and_send_brief(chat_id, force_llm=force, scheduled=False)
+            return
+
+        if lower.startswith("/summary") or lower.startswith("/aftermarket"):
+            force = "force" in lower.split()
+            self._send_text(chat_id, f"⏳ 正在生成今日收盘复盘（复用当日盘前上下文，后端: {self.active_provider}）...")
+            self.run_and_send_aftermarket(chat_id, force_llm=force, scheduled=False)
+            return
+
+        if lower.startswith("/weekly"):
+            self._send_text(chat_id, f"⏳ 正在生成本周投资周报（后端: {self.active_provider}）...")
+            self.run_and_send_weekly(chat_id, scheduled=False)
+            return
+
+        if lower.startswith("/idea"):
+            body = text[5:].strip()
+            if not body or body.lower() == "list":
+                self._send_card(chat_id, "策略灵感收集箱", self.investment.idea_inbox.list_recent(), header_color="purple")
+                return
+            self._send_text(chat_id, f"💡 收到灵感，正在检索 Research/ 去重并归档（{self.active_provider}）...")
+            try:
+                llm = build_llm(self.settings, self._provider_override)
+                reply = self.investment.record_idea(body, llm)
+                self._send_card(chat_id, "策略灵感已归档", reply, header_color="purple")
+            except Exception as exc:
+                logger.exception("Idea capture failed")
+                self._send_text(chat_id, f"🔴 记录灵感失败：{exc}")
+            return
+
+        # Interactive follow-up
+        self._send_text(chat_id, f"🤔 收到，正在基于最新快照分析（{self.active_provider}）...")
+        try:
+            history = self.store.recent_messages(chat_id, limit=8)
+            latest_snapshot = self.store.get_kv("latest_snapshot")
+            llm = build_llm(self.settings, self._provider_override)
+            reply = self.investment.answer_followup(text, history, latest_snapshot, llm)
+            self.store.add_message(chat_id, "user", text)
+            self.store.add_message(chat_id, "assistant", reply)
+            self._send_card(chat_id, "Follow-up 回复", reply, header_color="wathet")
+        except Exception as exc:
+            logger.exception("Follow-up failed")
+            self._send_text(chat_id, f"🔴 处理追问时出错：{exc}")
+
+    def _on_message(self, data: P2ImMessageReceiveV1) -> None:
+        event = data.event
+        if not event or not event.message:
+            return
+        msg = event.message
+        msg_id = msg.message_id or ""
+        with self._seen_lock:
+            if msg_id in self._seen_ids:
+                return
+            self._seen_ids.append(msg_id)
+
+        if msg.message_type != "text":
+            return
+
+        try:
+            content_obj = json.loads(msg.content or "{}")
+            text = content_obj.get("text", "")
+        except json.JSONDecodeError:
+            return
+
+        chat_id = msg.chat_id
+        if not chat_id:
+            return
+
+        threading.Thread(
+            target=self._handle_text_async,
+            args=(chat_id, text),
+            daemon=True,
+        ).start()
+
+    def _setup_scheduler(self) -> None:
+        if not self.settings.lark_default_chat_id:
+            logger.warning(
+                "LARK_DEFAULT_CHAT_ID is empty; scheduled pushes will stay idle until configured."
+            )
+            return
+
+        added = False
+        if self.settings.premarket_schedule_enabled:
+            self.scheduler.add_job(
+                self.run_and_send_brief,
+                trigger=CronTrigger(
+                    day_of_week="mon-fri",
+                    hour=self.settings.premarket_hour_et,
+                    minute=self.settings.premarket_minute_et,
+                    timezone=NY_TZ,
+                ),
+                kwargs={"chat_id": self.settings.lark_default_chat_id, "force_llm": False, "scheduled": True},
+                id="daily_premarket_brief",
+                replace_existing=True,
+            )
+            logger.info(
+                "Scheduled daily premarket brief at %02d:%02d America/New_York (Mon-Fri) -> chat_id=%s",
+                self.settings.premarket_hour_et,
+                self.settings.premarket_minute_et,
+                self.settings.lark_default_chat_id,
+            )
+            added = True
+
+        if self.settings.aftermarket_schedule_enabled:
+            self.scheduler.add_job(
+                self.run_and_send_aftermarket,
+                trigger=CronTrigger(
+                    day_of_week="mon-fri",
+                    hour=self.settings.aftermarket_hour_et,
+                    minute=self.settings.aftermarket_minute_et,
+                    timezone=NY_TZ,
+                ),
+                kwargs={"chat_id": self.settings.lark_default_chat_id, "force_llm": False, "scheduled": True},
+                id="daily_aftermarket_summary",
+                replace_existing=True,
+            )
+            logger.info(
+                "Scheduled daily aftermarket summary at %02d:%02d America/New_York (Mon-Fri) -> chat_id=%s",
+                self.settings.aftermarket_hour_et,
+                self.settings.aftermarket_minute_et,
+                self.settings.lark_default_chat_id,
+            )
+            added = True
+
+        if self.settings.weekly_schedule_enabled:
+            self.scheduler.add_job(
+                self.run_and_send_weekly,
+                trigger=CronTrigger(
+                    day_of_week="sat",
+                    hour=self.settings.weekly_hour_et,
+                    minute=self.settings.weekly_minute_et,
+                    timezone=NY_TZ,
+                ),
+                kwargs={"chat_id": self.settings.lark_default_chat_id, "scheduled": True},
+                id="weekly_digest",
+                replace_existing=True,
+            )
+            logger.info(
+                "Scheduled weekly digest at Sat %02d:%02d America/New_York -> chat_id=%s",
+                self.settings.weekly_hour_et,
+                self.settings.weekly_minute_et,
+                self.settings.lark_default_chat_id,
+            )
+            added = True
+
+        if added:
+            self.scheduler.start()
+
+    def start(self) -> None:
+        if not self.settings.lark_app_id or not self.settings.lark_app_secret:
+            raise SystemExit("请在 .env 中填入 LARK_APP_ID 和 LARK_APP_SECRET 后再启动。")
+
+        self._setup_scheduler()
+        handler = (
+            lark.EventDispatcherHandler.builder("", "")
+            .register_p2_im_message_receive_v1(self._on_message)
+            .build()
+        )
+        ws_client = lark.ws.Client(
+            self.settings.lark_app_id,
+            self.settings.lark_app_secret,
+            event_handler=handler,
+            log_level=lark.LogLevel.INFO,
+            domain=self.domain,
+        )
+        logger.info(
+            "Starting Personal Hub Bot (domain=%s, provider=%s)...",
+            self.settings.lark_domain,
+            self.active_provider,
+        )
+        ws_client.start()
