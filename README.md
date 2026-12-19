@@ -29,7 +29,14 @@ copilot login
 - `/radar`：立即查看今日市场事件雷达（四巫日/FOMC/非农/SGOV 除息 + QQQ/SPY 头条 RSS）
 - `/weekly`：立即生成过去 7 天每周投资周报
 - `/idea <内容>` / `/idea list`：记录策略灵感（自动检索 `Research/` 去重，留待解冻复核日统一评估）
-- `/status`：秒查净值、袖套偏离与 flags（不调模型）
+- `/status` / `/holdem` / `/tmt` / `/pp` / `/lab`：免 Tailscale 秒查净值、策略信号与 Lab 快照（零 LLM）
+- `/refresh`：清理本地行情缓存（等同 Dashboard 的 Refresh prices）
+- `/open <holdem|tmt> <标的> <股数> <价格> [日期] [备注]`：新增开仓（仅限本人会话，预览后 `/confirm` 写入并写前自动备份）
+- `/close <holdem|tmt> <标的> <价格> [日期] [备注]`：平仓并自动计算 PnL 与 Return %（预览后 `/confirm`）
+- `/pp_trade <buy|sell> <标的> <股数> <价格> [日期] [备注]`：记录 Permanent Portfolio 买卖（预览后 `/confirm`）
+- `/balance <总资产> [日期]`：更新账户总资产（预览后 `/confirm`）
+- `/confirm` / `/cancel`：确认或取消待写入的记账操作
+- `/svc [status|restart|start|stop] [bot|dashboard|all]`：通过 Lark 运维本机 `com.personal.*` 后台服务
 - `/provider` / `/provider deepseek` / `/provider copilot_cli`：查看或实时切换 LLM 后端
 - `/reset`：清空当前会话的追问历史
 - 直接发任何问题：基于今日盘前/盘后快照 + `Research/` 进行多轮追问

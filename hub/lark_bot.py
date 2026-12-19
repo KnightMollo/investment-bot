@@ -18,6 +18,7 @@ from lark_oapi.api.im.v1 import (
 )
 
 from .config import Settings
+from .dashboard_cmds import DashboardCommander
 from .governance import get_due_governance_alerts
 from .llm import build_llm
 from .skills.investment import InvestmentSkill
@@ -32,6 +33,7 @@ class PersonalHubBot:
         self.settings = settings
         self.store = HubStore(settings.db_path)
         self.investment = InvestmentSkill(settings)
+        self.dashboard = DashboardCommander(settings, self.store)
         self._seen_ids: deque[str] = deque(maxlen=500)
         self._seen_lock = threading.Lock()
         self._provider_override: str | None = self.store.get_kv("llm_provider_override")
@@ -223,17 +225,25 @@ class PersonalHubBot:
         if lower in {"/help", "help", "帮助"}:
             self._send_text(
                 chat_id,
-                "可用指令：\n"
-                "• /brief [force] — 生成盘前执行卡片（含市场事件雷达；加 force 强制深度审计）\n"
-                "• /summary [force] — 生成今日收盘复盘总结（复用当日盘前上下文；别名 /aftermarket）\n"
-                "• /radar — 立即查看今日市场事件雷达（日历结构日 + 免费财经 RSS）\n"
-                "• /weekly — 生成过去 7 天每周投资周报（含 Lab 纸面策略进度）\n"
-                "• /idea <内容> | /idea list — 记录策略灵感（自动查 Research/ 去重）或查看历史灵感\n"
-                "• /status — 秒查当前净值、袖套偏离与 flags（不调模型）\n"
-                "• /provider [copilot_cli|deepseek] — 查看或实时切换 LLM 后端\n"
-                "• /chatid — 查看当前会话 ID\n"
-                "• /reset — 清空当前会话的追问历史\n"
-                "• 直接发任意问题 — 基于今日盘前/盘后快照与 Research/ 进行多轮追问",
+                "可用指令（零 LLM 确定性操作为主）：\n"
+                "【每日卡片与投研】\n"
+                "• /brief [force] — 盘前执行卡片（含市场事件雷达）\n"
+                "• /summary [force] — 收盘复盘总结（复用当日盘前上下文）\n"
+                "• /radar — 今日市场事件雷达\n"
+                "• /weekly — 每周投资周报\n"
+                "• /idea <内容> | /idea list — 记录或查看策略灵感\n\n"
+                "【免 Tailscale 操控 Dashboard（零 LLM）】\n"
+                "• /status | /holdem | /tmt | /pp | /lab — 秒查各模块实时状态\n"
+                "• /refresh — 清理本地行情缓存\n"
+                "• /open <holdem|tmt> <标的> <股数> <价格> [日期] [备注] — 新增开仓（预览后 /confirm）\n"
+                "• /close <holdem|tmt> <标的> <价格> [日期] [备注] — 平仓并自动算 PnL（预览后 /confirm）\n"
+                "• /pp_trade <buy|sell> <标的> <股数> <价格> [日期] [备注] — 记录 PP 买卖\n"
+                "• /balance <总资产> [日期] — 更新账户总资产\n"
+                "• /confirm | /cancel — 确认或取消待写入操作\n"
+                "• /svc [status|restart|start|stop] [bot|dashboard|all] — 本机后台服务运维\n\n"
+                "【会话与后端】\n"
+                "• /provider [copilot_cli|deepseek] | /chatid | /reset\n"
+                "• 直接发任意问题 — 基于今日快照与 Research/ 多轮追问",
             )
             return
 
@@ -274,6 +284,68 @@ class PersonalHubBot:
                 self._send_card(chat_id, "实时账户与信号快照", self.investment.format_quick_status(snapshot))
             except Exception as exc:
                 self._send_text(chat_id, f"🔴 拉取快照失败：{exc}")
+            return
+
+        if lower in {"/holdem", "/tmt", "/pp"}:
+            try:
+                snapshot = self.investment.fetch_snapshot()
+                self.store.set_kv("latest_snapshot", snapshot)
+                if lower == "/holdem":
+                    self._send_card(chat_id, "Hold'em 实时面板", self.dashboard.format_holdem_card(snapshot), header_color="blue")
+                elif lower == "/tmt":
+                    self._send_card(chat_id, "TMT 实时面板", self.dashboard.format_tmt_card(snapshot), header_color="blue")
+                else:
+                    self._send_card(chat_id, "Permanent Portfolio 实时面板", self.dashboard.format_pp_card(snapshot), header_color="blue")
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 查询 {lower} 失败：{exc}")
+            return
+
+        if lower == "/lab":
+            try:
+                self._send_card(chat_id, "Lab 纸面策略", self.dashboard.run_lab(), header_color="purple")
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 查询 Lab 失败：{exc}")
+            return
+
+        if lower == "/refresh":
+            try:
+                self._send_card(chat_id, "行情缓存刷新", self.dashboard.run_refresh(), header_color="green")
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 清理行情缓存失败：{exc}")
+            return
+
+        if lower.startswith(("/open", "/close", "/pp_trade", "/balance")):
+            try:
+                preview_md = self.dashboard.prepare_write(chat_id, text)
+                color = "orange" if "待确认" in preview_md else "red"
+                self._send_card(chat_id, "Dashboard 记账预览（待确认）", preview_md, header_color=color)
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 记账预检失败：{exc}")
+            return
+
+        if lower == "/confirm":
+            try:
+                result_md = self.dashboard.confirm_write(chat_id)
+                color = "green" if "✅" in result_md else "orange"
+                self._send_card(chat_id, "Dashboard 记账结果", result_md, header_color=color)
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 写入失败：{exc}")
+            return
+
+        if lower == "/cancel":
+            self._send_text(chat_id, self.dashboard.cancel_write(chat_id))
+            return
+
+        if lower == "/svc" or lower.startswith("/svc "):
+            try:
+                reply_md, restart_self = self.dashboard.run_svc(chat_id, text)
+                self._send_card(chat_id, "本机后台服务运维（svc）", reply_md, header_color="wathet")
+                if restart_self:
+                    parts = text.strip().split()
+                    target = parts[2].lower() if len(parts) >= 3 else "bot"
+                    self.dashboard.trigger_self_restart(target)
+            except Exception as exc:
+                self._send_text(chat_id, f"🔴 执行 /svc 失败：{exc}")
             return
 
         if lower == "/radar":
