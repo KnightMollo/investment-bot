@@ -222,30 +222,39 @@ class PersonalHubBot:
             return
 
         lower = text.lower()
-        if lower in {"/help", "help", "帮助"}:
-            self._send_text(
-                chat_id,
-                "可用指令（零 LLM 确定性操作为主）：\n"
-                "【每日卡片与投研】\n"
-                "• /brief [force] — 盘前执行卡片（含市场事件雷达）\n"
-                "• /summary [force] — 收盘复盘总结（复用当日盘前上下文）\n"
-                "• /radar — 今日市场事件雷达\n"
-                "• /weekly — 每周投资周报\n"
-                "• /idea <内容> | /idea list — 记录或查看策略灵感\n\n"
-                "【免 Tailscale 操控 Dashboard（零 LLM）】\n"
-                "• /status | /holdem | /tmt | /pp | /lab — 秒查各模块实时状态\n"
-                "• /refresh — 清理本地行情缓存\n"
-                "• /open <holdem|tmt> <标的> <股数> <价格> [日期] [备注] — 新增开仓（预览后 /confirm）\n"
-                "• /close <holdem|tmt> <标的> <价格> [日期] [备注] — 平仓并自动算 PnL（预览后 /confirm）\n"
-                "• /pp_trade <buy|sell|drip> <标的> <股数> <价格> [日期] [备注] — 记录 PP 买卖或红利再投\n"
-                "• /dividend <holdem|tmt|pp> <标的> <金额> [日期] [备注] — 记录现金分红（简写 /div）\n"
-                "• /balance <总资产> [日期] — 更新账户总资产\n"
-                "• /confirm | /cancel — 确认或取消待写入操作\n"
-                "• /svc [status|restart|start|stop] [bot|dashboard|all] — 本机后台服务运维\n\n"
-                "【会话与后端】\n"
-                "• /provider [copilot_cli|deepseek] | /chatid | /reset\n"
-                "• 直接发任意问题 — 基于今日快照与 Research/ 多轮追问",
+        if lower in {"/help", "help", "帮助", "/menu"}:
+            help_md = (
+                "### 1. 每日卡片与投研\n"
+                "- `/brief` — 今日盘前执行卡片 + 市场雷达（`/brief force` 强制深度审计）\n"
+                "- `/summary` — 收盘复盘总结（复用当日盘前上下文；别名 `/aftermarket`）\n"
+                "- `/radar` — 今日市场事件雷达（四巫日/FOMC/除息日 + RSS）\n"
+                "- `/weekly` — 每周投资周报（含 Lab 纸面策略进度）\n"
+                "- `/idea <想法>` ｜ `/idea list` — 记录策略灵感（自动查 `Research/` 去重）\n\n"
+                "---\n\n"
+                "### 2. 免 Tailscale 查 Dashboard（零 LLM）\n"
+                "- `/status` — 账户净值、袖套偏离与 flags\n"
+                "- `/holdem` ｜ `/tmt` ｜ `/pp` — 各策略持仓、信号与关键指标\n"
+                "- `/lab` — Lab 纸面策略最新快照\n"
+                "- `/refresh` — 清理本地行情缓存\n\n"
+                "---\n\n"
+                "### 3. 实盘记账录入（零 LLM · 预览后 `/confirm` 写入）\n"
+                "- **开仓**：`/open holdem TQQQ 1130 53.88`\n"
+                "  格式：`/open <holdem|tmt> <标的> <股数> <价格> [日期] [备注]`\n"
+                "- **平仓**：`/close holdem TQQQ 55.20`\n"
+                "  格式：`/close <holdem|tmt> <标的> <价格> [日期] [备注]`\n"
+                "- **现金分红**：`/div holdem SGOV 215.40` 或 `/div pp SGOV 380.12`\n"
+                "  格式：`/div <holdem|tmt|pp> <标的> <金额> [日期] [备注]`\n"
+                "- **PP 买卖 / 红利再投**：`/pp_trade buy SGOV 100 100.29` ｜ `/pp_trade drip SGOV 3.8 100.25`\n"
+                "- **更新总资产**：`/balance 595000`\n"
+                "- **确认 / 取消**：`/confirm` ｜ `/cancel`\n\n"
+                "---\n\n"
+                "### 4. 本机运维与会话\n"
+                "- `/svc status` ｜ `/svc restart dashboard` ｜ `/svc restart bot`\n"
+                "- `/provider [copilot_cli|deepseek]` ｜ `/reset` ｜ `/chatid`\n"
+                "- 直接发任何文字 — 基于最新快照与 `Research/` 多轮追问\n\n"
+                "💡 *提示：可在手机 Lark 长按本卡片「置顶」，随时点开复制模板；单独发 `/open`、`/close`、`/div` 也会返回该指令的详细示例。*"
             )
+            self._send_card(chat_id, "Investment Bot 指令速查手册", help_md, header_color="blue")
             return
 
         if lower == "/chatid":
@@ -318,8 +327,13 @@ class PersonalHubBot:
         if lower.startswith(("/open", "/close", "/pp_trade", "/dividend", "/div", "/balance")):
             try:
                 preview_md = self.dashboard.prepare_write(chat_id, text)
-                color = "orange" if "待确认" in preview_md else "red"
-                self._send_card(chat_id, "Dashboard 记账预览（待确认）", preview_md, header_color=color)
+                if "待确认" in preview_md:
+                    title, color = "Dashboard 记账预览（待确认）", "orange"
+                elif preview_md.startswith("⛔"):
+                    title, color = "权限限制", "red"
+                else:
+                    title, color = "指令用法示例", "blue"
+                self._send_card(chat_id, title, preview_md, header_color=color)
             except Exception as exc:
                 self._send_text(chat_id, f"🔴 记账预检失败：{exc}")
             return
