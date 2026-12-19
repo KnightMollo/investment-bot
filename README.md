@@ -33,7 +33,8 @@ copilot login
 - `/refresh`：清理本地行情缓存（等同 Dashboard 的 Refresh prices）
 - `/open <holdem|tmt> <标的> <股数> <价格> [日期] [备注]`：新增开仓（仅限本人会话，预览后 `/confirm` 写入并写前自动备份）
 - `/close <holdem|tmt> <标的> <价格> [日期] [备注]`：平仓并自动计算 PnL 与 Return %（预览后 `/confirm`）
-- `/pp_trade <buy|sell> <标的> <股数> <价格> [日期] [备注]`：记录 Permanent Portfolio 买卖（预览后 `/confirm`）
+- `/pp_trade <buy|sell|drip> <标的> <股数> <价格> [日期] [备注]`：记录 Permanent Portfolio 买卖或红利再投（预览后 `/confirm`）
+- `/dividend <holdem|tmt|pp> <标的> <金额> [日期] [备注]`（简写 `/div`）：记录现金分红并自动去重（预览后 `/confirm`）
 - `/balance <总资产> [日期]`：更新账户总资产（预览后 `/confirm`）
 - `/confirm` / `/cancel`：确认或取消待写入的记账操作
 - `/svc [status|restart|start|stop] [bot|dashboard|all]`：通过 Lark 运维本机 `com.personal.*` 后台服务

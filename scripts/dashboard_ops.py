@@ -243,9 +243,15 @@ def _cmd_pp_trade(
 ) -> dict[str, Any]:
     from modules.csv_repository import CsvRepository  # type: ignore
 
-    side_norm = side.strip().capitalize()
-    if side_norm not in {"Buy", "Sell"}:
-        raise ValueError(f"side must be 'buy' or 'sell', got {side!r}")
+    side_low = side.strip().lower()
+    if side_low == "buy":
+        side_norm = "Buy"
+    elif side_low == "sell":
+        side_norm = "Sell"
+    elif side_low in {"drip", "reinvest", "dividend_reinvest"}:
+        side_norm = "Dividend Reinvest"
+    else:
+        raise ValueError(f"side must be 'buy', 'sell', or 'drip', got {side!r}")
     tk = ticker.strip().upper()
     if shares <= 0 or price <= 0:
         raise ValueError("shares and price must be positive numbers")
@@ -276,6 +282,89 @@ def _cmd_pp_trade(
         "file": str(csv_path),
         "backup": backup_path,
         "row": row,
+    }
+
+
+def _cmd_dividend(
+    dashboard_dir: Path,
+    strategy: str,
+    ticker: str,
+    amount: float,
+    trade_date: str,
+    note: str,
+    apply: bool,
+    backup_dir: Path | None,
+) -> dict[str, Any]:
+    from modules.csv_repository import CsvRepository  # type: ignore
+
+    strat = strategy.strip().lower()
+    tk = ticker.strip().upper()
+    if not tk or not tk.replace(".", "").isalnum():
+        raise ValueError(f"invalid ticker: {ticker!r}")
+    if amount <= 0:
+        raise ValueError("dividend amount must be positive")
+
+    date_str = _validate_date(trade_date)
+    amt = round(float(amount), 2)
+    raw_note = note.strip()
+    div_note = raw_note if raw_note.lower().startswith("dividend") else (f"Dividend {raw_note}".strip() if raw_note else "Dividend")
+
+    if strat in STRATEGY_FILES:
+        csv_path = dashboard_dir / STRATEGY_FILES[strat]
+        row: dict[str, Any] = {
+            "Ticker": tk,
+            "Open Date": date_str,
+            "Close Date": date_str,
+            "Open Price": "",
+            "Close Price": "",
+            "Shares": "",
+            "Note": div_note,
+            "Trade PnL": amt,
+            "Return %": "",
+        }
+        backup_path = None
+        if apply:
+            backup_path = _backup_file(csv_path, backup_dir)
+            repo = CsvRepository(csv_path, columns=TRADE_COLUMNS)
+            created = repo.append_if_absent(
+                row,
+                match={"Ticker": tk, "Open Date": date_str, "Close Date": date_str, "Trade PnL": amt, "Note": div_note},
+            )
+            if not created:
+                raise ValueError(f"该笔分红已存在：{strat.upper()} {tk} ${amt:,.2f} ({date_str})")
+    elif strat == "pp":
+        csv_path = dashboard_dir / PP_FILE
+        row = {
+            "Date": date_str,
+            "Ticker": tk,
+            "Action": "Dividend",
+            "Shares": 0.0,
+            "Price": 0.0,
+            "Notes": div_note,
+            "Amount": amt,
+        }
+        backup_path = None
+        if apply:
+            backup_path = _backup_file(csv_path, backup_dir)
+            repo = CsvRepository(csv_path, columns=PP_COLUMNS)
+            created = repo.append_if_absent(
+                row,
+                match={"Date": date_str, "Ticker": tk, "Action": "Dividend", "Amount": amt},
+            )
+            if not created:
+                raise ValueError(f"该笔 PP 分红已存在：{tk} ${amt:,.2f} ({date_str})")
+    else:
+        raise ValueError(f"strategy must be 'holdem', 'tmt', or 'pp', got {strategy!r}")
+
+    return {
+        "ok": True,
+        "applied": apply,
+        "action": "dividend",
+        "strategy": strat,
+        "file": str(csv_path),
+        "backup": backup_path,
+        "row": row,
+        "amount": amt,
     }
 
 
@@ -351,6 +440,13 @@ def main() -> None:
     p_pp.add_argument("--date", default="")
     p_pp.add_argument("--note", default="")
 
+    p_div = sub.add_parser("dividend")
+    p_div.add_argument("strategy")
+    p_div.add_argument("ticker")
+    p_div.add_argument("amount", type=float)
+    p_div.add_argument("--date", default="")
+    p_div.add_argument("--note", default="")
+
     p_bal = sub.add_parser("balance")
     p_bal.add_argument("amount", type=float)
     p_bal.add_argument("--date", default="")
@@ -372,6 +468,8 @@ def main() -> None:
             res = _cmd_close(dashboard_dir, args.strategy, args.ticker, args.price, args.date, args.note, args.apply, backup_dir)
         elif args.cmd == "pp_trade":
             res = _cmd_pp_trade(dashboard_dir, args.side, args.ticker, args.shares, args.price, args.date, args.note, args.apply, backup_dir)
+        elif args.cmd == "dividend":
+            res = _cmd_dividend(dashboard_dir, args.strategy, args.ticker, args.amount, args.date, args.note, args.apply, backup_dir)
         elif args.cmd == "balance":
             res = _cmd_balance(dashboard_dir, args.amount, args.date, args.apply, backup_dir)
         else:

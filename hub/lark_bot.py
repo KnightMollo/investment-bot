@@ -237,7 +237,8 @@ class PersonalHubBot:
                 "• /refresh — 清理本地行情缓存\n"
                 "• /open <holdem|tmt> <标的> <股数> <价格> [日期] [备注] — 新增开仓（预览后 /confirm）\n"
                 "• /close <holdem|tmt> <标的> <价格> [日期] [备注] — 平仓并自动算 PnL（预览后 /confirm）\n"
-                "• /pp_trade <buy|sell> <标的> <股数> <价格> [日期] [备注] — 记录 PP 买卖\n"
+                "• /pp_trade <buy|sell|drip> <标的> <股数> <价格> [日期] [备注] — 记录 PP 买卖或红利再投\n"
+                "• /dividend <holdem|tmt|pp> <标的> <金额> [日期] [备注] — 记录现金分红（简写 /div）\n"
                 "• /balance <总资产> [日期] — 更新账户总资产\n"
                 "• /confirm | /cancel — 确认或取消待写入操作\n"
                 "• /svc [status|restart|start|stop] [bot|dashboard|all] — 本机后台服务运维\n\n"
@@ -314,7 +315,7 @@ class PersonalHubBot:
                 self._send_text(chat_id, f"🔴 清理行情缓存失败：{exc}")
             return
 
-        if lower.startswith(("/open", "/close", "/pp_trade", "/balance")):
+        if lower.startswith(("/open", "/close", "/pp_trade", "/dividend", "/div", "/balance")):
             try:
                 preview_md = self.dashboard.prepare_write(chat_id, text)
                 color = "orange" if "待确认" in preview_md else "red"

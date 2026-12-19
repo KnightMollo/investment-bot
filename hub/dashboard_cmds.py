@@ -201,7 +201,7 @@ class DashboardCommander:
 
         elif cmd == "/pp_trade":
             if len(parts) < 5:
-                return "用法：`/pp_trade <buy|sell> <TICKER> <SHARES> <PRICE> [YYYY-MM-DD] [备注]`\n示例：`/pp_trade buy SGOV 100 100.29`"
+                return "用法：`/pp_trade <buy|sell|drip> <TICKER> <SHARES> <PRICE> [YYYY-MM-DD] [备注]`\n示例：`/pp_trade buy SGOV 100 100.29` 或 `/pp_trade drip SGOV 3.8 100.25`"
             side, ticker, shares, price = parts[1].lower(), parts[2].upper(), parts[3], parts[4]
             date_str, note = self._split_optional_date_and_note(parts[5:])
             sub_args = ["pp_trade", side, ticker, shares, price]
@@ -215,6 +215,27 @@ class DashboardCommander:
                 f"⚠️ **待确认：Permanent Portfolio {row['Action']}**\n\n"
                 f"- 标的：`{row['Ticker']}` ｜ 股数：`{row['Shares']}` ｜ 价格：`${row['Price']}`\n"
                 f"- 金额：`${row['Amount']:,.2f}` ｜ 日期：`{row['Date']}` ｜ 备注：`{row['Notes'] or '（无）'}`\n"
+                f"- 目标文件：`{Path(preview['file']).name}`"
+            )
+
+        elif cmd in {"/dividend", "/div"}:
+            if len(parts) < 4:
+                return "用法：`/dividend <holdem|tmt|pp> <TICKER> <AMOUNT> [YYYY-MM-DD] [备注]`\n示例：`/dividend holdem SGOV 215.40` 或 `/dividend pp SGOV 380.12`\n（PP 红利再投请用 `/pp_trade drip <TICKER> <SHARES> <PRICE>`）"
+            strategy, ticker, amount = parts[1].lower(), parts[2].upper(), parts[3]
+            date_str, note = self._split_optional_date_and_note(parts[4:])
+            sub_args = ["dividend", strategy, ticker, amount]
+            if date_str:
+                sub_args.extend(["--date", date_str])
+            if note:
+                sub_args.extend(["--note", note])
+            preview = self._run_ops(sub_args, apply=False)
+            row = preview["row"]
+            div_date = row.get("Open Date") or row.get("Date")
+            div_note = row.get("Note") or row.get("Notes")
+            summary = (
+                f"⚠️ **待确认：新增 {strategy.upper()} 分红收入**\n\n"
+                f"- 标的：`{row['Ticker']}` ｜ 分红金额：`${preview['amount']:,.2f}` ｜ 日期：`{div_date}`\n"
+                f"- 备注：`{div_note}`\n"
                 f"- 目标文件：`{Path(preview['file']).name}`"
             )
 
