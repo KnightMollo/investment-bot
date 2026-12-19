@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.investment.dashboard</string>
+    <string>com.personal.bot</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>cd "/Volumes/Work/Projects/Investment/Local Dashboard" &amp;&amp; exec ./.venv/bin/python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true --browser.gatherUsageStats false</string>
+        <string>cd /Volumes/Work/Projects/Investment/investment-bot &amp;&amp; exec ./.venv/bin/python run.py</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -22,8 +22,8 @@
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/Users/yihaichao/Library/Logs/investment-dashboard.log</string>
+    <string>/Users/yihaichao/Library/Logs/personal/bot.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/yihaichao/Library/Logs/investment-dashboard.log</string>
+    <string>/Users/yihaichao/Library/Logs/personal/bot.log</string>
 </dict>
 </plist>

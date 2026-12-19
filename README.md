@@ -34,11 +34,22 @@ copilot login
 - `/reset`：清空当前会话的追问历史
 - 直接发任何问题：基于今日盘前/盘后快照 + `Research/` 进行多轮追问
 
-## 4. 设置 24/7 开机自启（macOS launchd）
+## 4. 设置 24/7 开机自启与统一运维（macOS launchd + `svc`）
+
+所有自建服务采用统一命名 `com.personal.<name>`，日志统一存放在 `~/Library/Logs/personal/<name>.log`：
 
 ```bash
-cp scripts/com.personalhub.bot.plist.example ~/Library/LaunchAgents/com.personalhub.bot.plist
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.personalhub.bot.plist
+mkdir -p ~/Library/Logs/personal
+cp scripts/com.personal.bot.plist.example ~/Library/LaunchAgents/com.personal.bot.plist
+cp scripts/com.personal.dashboard.plist.example ~/Library/LaunchAgents/com.personal.dashboard.plist
+ln -sf /Volumes/Work/Projects/Investment/investment-bot/scripts/svc.sh /opt/homebrew/bin/svc
+svc start all
 ```
 
-常用运维：`./scripts/bot.sh {status|logs|restart|stop|start}`
+全局统一管理指令（任意目录可直接运行）：
+- `svc status` — 一览所有 `com.personal.*` 服务状态、PID 与日志路径
+- `svc restart bot` / `svc restart all` — 单个或全部重启
+- `svc logs bot` / `svc logs dashboard` — 实时查看日志
+- `svc stop <name|all>` / `svc start <name|all>` — 启停服务
+
+以后新增任何本地后台服务，只需在 `~/Library/LaunchAgents/` 下放置 `com.personal.<name>.plist`，`svc` 会自动发现并纳管。
