@@ -489,8 +489,15 @@ class PersonalHubBot:
         toast_type = "info"
         toast_msg = ""
 
-        if kind == "form_preview" or action.name == "submit_record" or (form_value and not kind):
-            updated_card, toast_type, toast_msg = self.dashboard.handle_form_preview(chat_id, form_value)
+        if kind == "pick_strategy":
+            if not self.dashboard.is_owner(chat_id):
+                toast_type, toast_msg = "error", "仅允许本人主会话使用记账表单。"
+            else:
+                updated_card = self.dashboard.build_strategy_form_card(str(val.get("strategy") or "holdem"))
+        elif kind == "back_to_strategy":
+            updated_card = self.dashboard.build_add_form_card()
+        elif kind == "form_preview" or action.name == "submit_record" or (form_value and not kind):
+            updated_card, toast_type, toast_msg = self.dashboard.handle_form_preview(chat_id, form_value, action_value=val)
         elif kind == "form_confirm":
             updated_card, toast_type, toast_msg = self.dashboard.handle_form_confirm(chat_id, str(val.get("token") or ""))
         elif kind == "form_cancel":

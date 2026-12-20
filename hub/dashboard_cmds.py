@@ -298,73 +298,225 @@ class DashboardCommander:
         self.store.set_kv(key, None)
         return "🗑️ 已取消待确认的记账操作，未修改任何文件。"
 
-    # --- Interactive Lark Schema 2.0 Form Cards (/add) ---
+    # --- Interactive Lark Schema 2.0 Form Cards (/add: Step 1 Pick Strategy -> Step 2 Tailored Form) ---
 
     def build_add_form_card(self) -> dict[str, Any]:
-        today_et = dt.datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        """Step 1: Let the user pick Strategy first so Step 2 shows only matching operations."""
         return {
             "schema": "2.0",
             "config": {"wide_screen_mode": True, "update_multi": True},
             "header": {
-                "title": {"tag": "plain_text", "content": "📝 新增 Dashboard 实盘记录"},
+                "title": {"tag": "plain_text", "content": "📝 新增实盘记录 · 第 1 步：选择策略"},
+                "template": "blue",
+            },
+            "body": {
+                "elements": [
+                    {"tag": "markdown", "content": "请先选择要记录的策略，卡片将自动展开对应操作表单："},
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "bisect",
+                        "columns": [
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "🃏 Hold'em (10%)"},
+                                        "type": "primary",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "pick_strategy", "strategy": "holdem"}}
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "📈 TMT (20%)"},
+                                        "type": "primary",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "pick_strategy", "strategy": "tmt"}}
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "bisect",
+                        "columns": [
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "🏛️ Permanent Portfolio"},
+                                        "type": "primary",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "pick_strategy", "strategy": "pp"}}
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "💰 更新账户总资产"},
+                                        "type": "default",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "pick_strategy", "strategy": "balance"}}
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                ]
+            },
+        }
+
+    def build_strategy_form_card(self, strategy: str) -> dict[str, Any]:
+        """Step 2: Strategy-tailored form with only valid operations and fields."""
+        today_et = dt.datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        strat = strategy.strip().lower()
+
+        if strat == "balance":
+            return {
+                "schema": "2.0",
+                "config": {"wide_screen_mode": True, "update_multi": True},
+                "header": {
+                    "title": {"tag": "plain_text", "content": "💰 更新账户总资产"},
+                    "template": "blue",
+                },
+                "body": {
+                    "elements": [
+                        {
+                            "tag": "form",
+                            "name": "balance_form",
+                            "elements": [
+                                {
+                                    "tag": "input",
+                                    "name": "price_or_amount",
+                                    "width": "fill",
+                                    "label": {"tag": "plain_text", "content": "最新账户总资产（$）"},
+                                    "placeholder": {"tag": "plain_text", "content": "如 595000"},
+                                },
+                                {"tag": "markdown", "content": "**更新日期（默认美东今日）**"},
+                                {
+                                    "tag": "date_picker",
+                                    "name": "trade_date",
+                                    "width": "fill",
+                                    "initial_date": today_et,
+                                    "placeholder": {"tag": "plain_text", "content": "选择日期"},
+                                },
+                                {
+                                    "tag": "button",
+                                    "name": "submit_record",
+                                    "text": {"tag": "plain_text", "content": "预览并核对"},
+                                    "type": "primary",
+                                    "form_action_type": "submit",
+                                    "behaviors": [
+                                        {"type": "callback", "value": {"kind": "form_preview", "strategy": "balance", "op_type": "balance"}}
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "tag": "button",
+                            "text": {"tag": "plain_text", "content": "↩️ 重选策略"},
+                            "type": "default",
+                            "behaviors": [{"type": "callback", "value": {"kind": "back_to_strategy"}}],
+                        },
+                    ]
+                },
+            }
+
+        if strat == "pp":
+            title = "🏛️ 新增 Permanent Portfolio 记录"
+            op_options = [
+                {"text": {"tag": "plain_text", "content": "🟢 买入（Buy）"}, "value": "pp_buy"},
+                {"text": {"tag": "plain_text", "content": "🔴 卖出（Sell）"}, "value": "pp_sell"},
+                {"text": {"tag": "plain_text", "content": "🔁 股息再投（Dividend Reinvest）"}, "value": "pp_drip"},
+                {"text": {"tag": "plain_text", "content": "💵 现金分红（Cash Dividend）"}, "value": "dividend"},
+            ]
+            default_op = "pp_buy"
+            ticker_ph = "如 GLDM / VTI / SPTL / SGOV"
+            shares_label = "股数 Shares（现金分红可留空）"
+            price_label = "单价 / 分红金额（$）"
+            price_ph = "买卖与股息再投填单价；现金分红填总金额"
+        else:
+            label_name = "Hold'em" if strat == "holdem" else "TMT"
+            title = f"📝 新增 {label_name} 实盘记录"
+            op_options = [
+                {"text": {"tag": "plain_text", "content": "📈 开仓（Open）"}, "value": "open"},
+                {"text": {"tag": "plain_text", "content": "📉 平仓（Close）"}, "value": "close"},
+                {"text": {"tag": "plain_text", "content": "💵 股息分红（Dividend）"}, "value": "dividend"},
+            ]
+            default_op = "open"
+            ticker_ph = "如 TQQQ / SQQQ / SGOV / XLF"
+            shares_label = "股数 Shares（平仓与分红可留空）"
+            price_label = "单价 / 分红金额（$）"
+            price_ph = "开平仓填单价；股息分红填分红总金额"
+
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
                 "template": "blue",
             },
             "body": {
                 "elements": [
                     {
                         "tag": "form",
-                        "name": "add_record_form",
+                        "name": f"add_{strat}_form",
                         "elements": [
                             {"tag": "markdown", "content": "**操作类型**"},
                             {
                                 "tag": "select_static",
                                 "name": "op_type",
                                 "width": "fill",
-                                "initial_option": "open",
+                                "initial_option": default_op,
                                 "placeholder": {"tag": "plain_text", "content": "选择操作类型"},
-                                "options": [
-                                    {"text": {"tag": "plain_text", "content": "📈 开仓（Hold'em / TMT）"}, "value": "open"},
-                                    {"text": {"tag": "plain_text", "content": "📉 平仓（Hold'em / TMT）"}, "value": "close"},
-                                    {"text": {"tag": "plain_text", "content": "💵 现金分红（Hold'em / TMT / PP）"}, "value": "dividend"},
-                                    {"text": {"tag": "plain_text", "content": "🏛️ PP 买入（Buy）"}, "value": "pp_buy"},
-                                    {"text": {"tag": "plain_text", "content": "🏛️ PP 卖出（Sell）"}, "value": "pp_sell"},
-                                    {"text": {"tag": "plain_text", "content": "🔁 PP 红利再投（DRIP）"}, "value": "pp_drip"},
-                                    {"text": {"tag": "plain_text", "content": "💰 更新账户总资产（Balance）"}, "value": "balance"},
-                                ],
-                            },
-                            {"tag": "markdown", "content": "**策略（PP 买卖与总资产可忽略）**"},
-                            {
-                                "tag": "select_static",
-                                "name": "strategy",
-                                "width": "fill",
-                                "initial_option": "holdem",
-                                "placeholder": {"tag": "plain_text", "content": "选择策略"},
-                                "options": [
-                                    {"text": {"tag": "plain_text", "content": "Hold'em (10%)"}, "value": "holdem"},
-                                    {"text": {"tag": "plain_text", "content": "TMT (20%)"}, "value": "tmt"},
-                                    {"text": {"tag": "plain_text", "content": "Permanent Portfolio (70%)"}, "value": "pp"},
-                                ],
+                                "options": op_options,
                             },
                             {
                                 "tag": "input",
                                 "name": "ticker",
                                 "width": "fill",
-                                "label": {"tag": "plain_text", "content": "标的 Ticker（更新总资产留空）"},
-                                "placeholder": {"tag": "plain_text", "content": "如 TQQQ / XLF / SGOV / GLDM"},
+                                "label": {"tag": "plain_text", "content": "标的 Ticker"},
+                                "placeholder": {"tag": "plain_text", "content": ticker_ph},
                             },
                             {
                                 "tag": "input",
                                 "name": "shares",
                                 "width": "fill",
-                                "label": {"tag": "plain_text", "content": "股数 Shares（平仓 / 分红 / 总资产留空）"},
+                                "label": {"tag": "plain_text", "content": shares_label},
                                 "placeholder": {"tag": "plain_text", "content": "如 1130 或 3.8"},
                             },
                             {
                                 "tag": "input",
                                 "name": "price_or_amount",
                                 "width": "fill",
-                                "label": {"tag": "plain_text", "content": "单价 / 分红金额 / 总资产（$）"},
-                                "placeholder": {"tag": "plain_text", "content": "开平仓与PP填单价；分红填金额；总资产填总净值"},
+                                "label": {"tag": "plain_text", "content": price_label},
+                                "placeholder": {"tag": "plain_text", "content": price_ph},
                             },
                             {"tag": "markdown", "content": "**日期（默认美东今日）**"},
                             {
@@ -388,11 +540,17 @@ class DashboardCommander:
                                 "type": "primary",
                                 "form_action_type": "submit",
                                 "behaviors": [
-                                    {"type": "callback", "value": {"kind": "form_preview"}}
+                                    {"type": "callback", "value": {"kind": "form_preview", "strategy": strat}}
                                 ],
                             },
                         ],
-                    }
+                    },
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": "↩️ 重选策略"},
+                        "type": "default",
+                        "behaviors": [{"type": "callback", "value": {"kind": "back_to_strategy"}}],
+                    },
                 ]
             },
         }
@@ -463,13 +621,19 @@ class DashboardCommander:
             "body": {"elements": [{"tag": "markdown", "content": body_md}]},
         }
 
-    def handle_form_preview(self, chat_id: str, form_value: dict[str, Any]) -> tuple[dict[str, Any] | None, str, str]:
+    def handle_form_preview(
+        self,
+        chat_id: str,
+        form_value: dict[str, Any],
+        action_value: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str, str]:
         """Validate form_value via dry-run and return (updated_card_or_None, toast_type, toast_msg)."""
         if not self.is_owner(chat_id):
             return None, "error", "仅允许本人主会话执行记账操作。"
 
-        op_type = str(form_value.get("op_type") or "open").strip().lower()
-        strategy = str(form_value.get("strategy") or "holdem").strip().lower()
+        av = action_value or {}
+        strategy = str(av.get("strategy") or form_value.get("strategy") or "holdem").strip().lower()
+        op_type = str(form_value.get("op_type") or av.get("op_type") or ("balance" if strategy == "balance" else "open")).strip().lower()
         ticker = str(form_value.get("ticker") or "").strip().upper()
         shares = str(form_value.get("shares") or "").strip()
         price_or_amount = str(form_value.get("price_or_amount") or "").strip()
