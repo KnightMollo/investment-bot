@@ -31,12 +31,8 @@ copilot login
 - `/idea <内容>` / `/idea list`：记录策略灵感（自动检索 `Research/` 去重，留待解冻复核日统一评估）
 - `/status` / `/holdem` / `/tmt` / `/pp` / `/lab`：免 Tailscale 秒查净值、策略信号与 Lab 快照（零 LLM）
 - `/refresh`：清理本地行情缓存（等同 Dashboard 的 Refresh prices）
-- `/open <holdem|tmt> <标的> <股数> <价格> [日期] [备注]`：新增开仓（仅限本人会话，预览后 `/confirm` 写入并写前自动备份）
-- `/close <holdem|tmt> <标的> <价格> [日期] [备注]`：平仓并自动计算 PnL 与 Return %（预览后 `/confirm`）
-- `/pp_trade <buy|sell|drip> <标的> <股数> <价格> [日期] [备注]`：记录 Permanent Portfolio 买卖或红利再投（预览后 `/confirm`）
-- `/dividend <holdem|tmt|pp> <标的> <金额> [日期] [备注]`（简写 `/div`）：记录现金分红并自动去重（预览后 `/confirm`）
-- `/balance <总资产> [日期]`：更新账户总资产（预览后 `/confirm`）
-- `/confirm` / `/cancel`：确认或取消待写入的记账操作
+- `/add`（别名 `/record`）：弹出原生 Lark 交互表单卡片（下拉选操作类型与策略 Hold'em/TMT/PP + 填标的/股数/价格/日期，点击「预览并核对」→ 一键「确认写入」，无需手敲命令；需在 Lark 开放平台「回调配置」启用长连接回调 `card.action.trigger`）
+- `/open` / `/close` / `/div` / `/pp_trade` / `/balance`：命令行快捷记账方式（同样支持预览后 `/confirm`）
 - `/svc [status|restart|start|stop] [bot|dashboard|all]`：通过 Lark 运维本机 `com.personal.*` 后台服务
 - `/provider` / `/provider deepseek` / `/provider copilot_cli`：查看或实时切换 LLM 后端
 - `/reset`：清空当前会话的追问历史

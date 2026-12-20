@@ -5,14 +5,17 @@ import json
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .config import PROJECT_ROOT, Settings
 from .store import HubStore
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PENDING_TTL_SEC = 600
+NY_TZ = ZoneInfo("America/New_York")
 
 
 class DashboardCommander:
@@ -294,6 +297,308 @@ class DashboardCommander:
             return "当前没有待确认的记账操作。"
         self.store.set_kv(key, None)
         return "🗑️ 已取消待确认的记账操作，未修改任何文件。"
+
+    # --- Interactive Lark Schema 2.0 Form Cards (/add) ---
+
+    def build_add_form_card(self) -> dict[str, Any]:
+        today_et = dt.datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": "📝 新增 Dashboard 实盘记录"},
+                "template": "blue",
+            },
+            "body": {
+                "elements": [
+                    {
+                        "tag": "form",
+                        "name": "add_record_form",
+                        "elements": [
+                            {"tag": "markdown", "content": "**操作类型**"},
+                            {
+                                "tag": "select_static",
+                                "name": "op_type",
+                                "width": "fill",
+                                "initial_option": "open",
+                                "placeholder": {"tag": "plain_text", "content": "选择操作类型"},
+                                "options": [
+                                    {"text": {"tag": "plain_text", "content": "📈 开仓（Hold'em / TMT）"}, "value": "open"},
+                                    {"text": {"tag": "plain_text", "content": "📉 平仓（Hold'em / TMT）"}, "value": "close"},
+                                    {"text": {"tag": "plain_text", "content": "💵 现金分红（Hold'em / TMT / PP）"}, "value": "dividend"},
+                                    {"text": {"tag": "plain_text", "content": "🏛️ PP 买入（Buy）"}, "value": "pp_buy"},
+                                    {"text": {"tag": "plain_text", "content": "🏛️ PP 卖出（Sell）"}, "value": "pp_sell"},
+                                    {"text": {"tag": "plain_text", "content": "🔁 PP 红利再投（DRIP）"}, "value": "pp_drip"},
+                                    {"text": {"tag": "plain_text", "content": "💰 更新账户总资产（Balance）"}, "value": "balance"},
+                                ],
+                            },
+                            {"tag": "markdown", "content": "**策略（PP 买卖与总资产可忽略）**"},
+                            {
+                                "tag": "select_static",
+                                "name": "strategy",
+                                "width": "fill",
+                                "initial_option": "holdem",
+                                "placeholder": {"tag": "plain_text", "content": "选择策略"},
+                                "options": [
+                                    {"text": {"tag": "plain_text", "content": "Hold'em (10%)"}, "value": "holdem"},
+                                    {"text": {"tag": "plain_text", "content": "TMT (20%)"}, "value": "tmt"},
+                                    {"text": {"tag": "plain_text", "content": "Permanent Portfolio (70%)"}, "value": "pp"},
+                                ],
+                            },
+                            {
+                                "tag": "input",
+                                "name": "ticker",
+                                "width": "fill",
+                                "label": {"tag": "plain_text", "content": "标的 Ticker（更新总资产留空）"},
+                                "placeholder": {"tag": "plain_text", "content": "如 TQQQ / XLF / SGOV / GLDM"},
+                            },
+                            {
+                                "tag": "input",
+                                "name": "shares",
+                                "width": "fill",
+                                "label": {"tag": "plain_text", "content": "股数 Shares（平仓 / 分红 / 总资产留空）"},
+                                "placeholder": {"tag": "plain_text", "content": "如 1130 或 3.8"},
+                            },
+                            {
+                                "tag": "input",
+                                "name": "price_or_amount",
+                                "width": "fill",
+                                "label": {"tag": "plain_text", "content": "单价 / 分红金额 / 总资产（$）"},
+                                "placeholder": {"tag": "plain_text", "content": "开平仓与PP填单价；分红填金额；总资产填总净值"},
+                            },
+                            {"tag": "markdown", "content": "**日期（默认美东今日）**"},
+                            {
+                                "tag": "date_picker",
+                                "name": "trade_date",
+                                "width": "fill",
+                                "initial_date": today_et,
+                                "placeholder": {"tag": "plain_text", "content": "选择日期"},
+                            },
+                            {
+                                "tag": "input",
+                                "name": "note",
+                                "width": "fill",
+                                "label": {"tag": "plain_text", "content": "备注（可选）"},
+                                "placeholder": {"tag": "plain_text", "content": "可选备注"},
+                            },
+                            {
+                                "tag": "button",
+                                "name": "submit_record",
+                                "text": {"tag": "plain_text", "content": "预览并核对"},
+                                "type": "primary",
+                                "form_action_type": "submit",
+                                "behaviors": [
+                                    {"type": "callback", "value": {"kind": "form_preview"}}
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            },
+        }
+
+    def _build_confirm_card(self, summary_md: str, token: str) -> dict[str, Any]:
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": "⚠️ 核对实盘记录（待确认）"},
+                "template": "orange",
+            },
+            "body": {
+                "elements": [
+                    {"tag": "markdown", "content": summary_md},
+                    {"tag": "hr"},
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "bisect",
+                        "columns": [
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "✅ 确认写入（自动备份）"},
+                                        "type": "primary",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "form_confirm", "token": token}}
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "tag": "column",
+                                "width": "weighted",
+                                "weight": 1,
+                                "elements": [
+                                    {
+                                        "tag": "button",
+                                        "text": {"tag": "plain_text", "content": "❌ 取消"},
+                                        "type": "default",
+                                        "width": "fill",
+                                        "behaviors": [
+                                            {"type": "callback", "value": {"kind": "form_cancel", "token": token}}
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                ]
+            },
+        }
+
+    @staticmethod
+    def _build_result_card(title: str, body_md: str, template: str = "green") -> dict[str, Any]:
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": template,
+            },
+            "body": {"elements": [{"tag": "markdown", "content": body_md}]},
+        }
+
+    def handle_form_preview(self, chat_id: str, form_value: dict[str, Any]) -> tuple[dict[str, Any] | None, str, str]:
+        """Validate form_value via dry-run and return (updated_card_or_None, toast_type, toast_msg)."""
+        if not self.is_owner(chat_id):
+            return None, "error", "仅允许本人主会话执行记账操作。"
+
+        op_type = str(form_value.get("op_type") or "open").strip().lower()
+        strategy = str(form_value.get("strategy") or "holdem").strip().lower()
+        ticker = str(form_value.get("ticker") or "").strip().upper()
+        shares = str(form_value.get("shares") or "").strip()
+        price_or_amount = str(form_value.get("price_or_amount") or "").strip()
+        raw_date = str(form_value.get("trade_date") or "").strip()
+        date_str = raw_date[:10] if len(raw_date) >= 10 and DATE_RE.match(raw_date[:10]) else ""
+        note = str(form_value.get("note") or "").strip()
+
+        try:
+            if op_type == "open":
+                if strategy not in {"holdem", "tmt"}:
+                    raise ValueError("开仓策略请选择 Hold'em 或 TMT（PP 请选「PP 买入」）。")
+                if not ticker or not shares or not price_or_amount:
+                    raise ValueError("开仓需填写：标的、股数、单价。")
+                sub_args = ["open", strategy, ticker, shares, price_or_amount]
+            elif op_type == "close":
+                if strategy not in {"holdem", "tmt"}:
+                    raise ValueError("平仓策略请选择 Hold'em 或 TMT（PP 请选「PP 卖出」）。")
+                if not ticker or not price_or_amount:
+                    raise ValueError("平仓需填写：标的、平仓单价。")
+                sub_args = ["close", strategy, ticker, price_or_amount]
+            elif op_type == "dividend":
+                if strategy not in {"holdem", "tmt", "pp"}:
+                    raise ValueError("分红策略请选择 Hold'em、TMT 或 PP。")
+                if not ticker or not price_or_amount:
+                    raise ValueError("分红需填写：标的、分红金额。")
+                sub_args = ["dividend", strategy, ticker, price_or_amount]
+            elif op_type in {"pp_buy", "pp_sell", "pp_drip"}:
+                side = {"pp_buy": "buy", "pp_sell": "sell", "pp_drip": "drip"}[op_type]
+                if not ticker or not shares or not price_or_amount:
+                    raise ValueError("PP 交易需填写：标的、股数、单价。")
+                sub_args = ["pp_trade", side, ticker, shares, price_or_amount]
+            elif op_type == "balance":
+                if not price_or_amount:
+                    raise ValueError("更新总资产需在「单价/金额/总资产」栏填写总净值。")
+                sub_args = ["balance", price_or_amount]
+            else:
+                raise ValueError(f"未知操作类型：{op_type}")
+
+            if date_str:
+                sub_args.extend(["--date", date_str])
+            if note and op_type != "balance":
+                sub_args.extend(["--note", note])
+
+            preview = self._run_ops(sub_args, apply=False)
+        except Exception as exc:
+            return None, "error", str(exc)[:120]
+
+        action = preview.get("action")
+        if action == "open":
+            row = preview["row"]
+            summary = (
+                f"**新增 {preview['strategy'].upper()} 开仓**\n"
+                f"- 标的：`{row['Ticker']}` ｜ 股数：`{row['Shares']}` ｜ 开仓价：`${row['Open Price']}`\n"
+                f"- 估算金额：`${preview['approx_value']:,.2f}` ｜ 日期：`{row['Open Date']}`\n"
+                f"- 备注：`{row['Note'] or '（无）'}` ｜ 文件：`{Path(preview['file']).name}`"
+            )
+        elif action == "close":
+            rows_md = "\n".join(
+                f"  - 开仓 `{r['Open Date']}` @ `${r['Open Price']}` × `{r['Shares']}` → 平仓 @ `${r['Close Price']}` ｜ PnL `${r['Trade PnL']:+,.2f}` (`{r['Return %']:+.2f}%`)"
+                for r in preview["closed_rows"]
+            )
+            summary = (
+                f"**平仓 {preview['strategy'].upper()} · {ticker}**\n"
+                f"{rows_md}\n"
+                f"- 合计股数：`{preview['total_shares']}` ｜ 合计 PnL：`${preview['total_pnl']:+,.2f}`\n"
+                f"- 文件：`{Path(preview['file']).name}`"
+            )
+        elif action == "dividend":
+            row = preview["row"]
+            div_date = row.get("Open Date") or row.get("Date")
+            div_note = row.get("Note") or row.get("Notes")
+            summary = (
+                f"**新增 {preview['strategy'].upper()} 现金分红**\n"
+                f"- 标的：`{row['Ticker']}` ｜ 金额：`${preview['amount']:,.2f}` ｜ 日期：`{div_date}`\n"
+                f"- 备注：`{div_note}` ｜ 文件：`{Path(preview['file']).name}`"
+            )
+        elif action == "pp_trade":
+            row = preview["row"]
+            summary = (
+                f"**Permanent Portfolio · {row['Action']}**\n"
+                f"- 标的：`{row['Ticker']}` ｜ 股数：`{row['Shares']}` ｜ 单价：`${row['Price']}`\n"
+                f"- 金额：`${row['Amount']:,.2f}` ｜ 日期：`{row['Date']}` ｜ 文件：`{Path(preview['file']).name}`"
+            )
+        else:
+            summary = (
+                "**更新账户总资产**\n"
+                f"- 原净值：`${preview.get('old_total', 0):,.2f}` → 新净值：`${preview['new_total']:,.2f}`\n"
+                f"- 日期：`{preview['last_updated']}` ｜ 文件：`{Path(preview['file']).name}`"
+            )
+
+        token = uuid.uuid4().hex[:12]
+        self.store.set_kv(
+            f"form_pending:{token}",
+            {"chat_id": chat_id, "sub_args": sub_args, "summary": summary, "created_ts": time.time()},
+        )
+        return self._build_confirm_card(summary, token), "info", "已生成预览，请核对后点击确认写入。"
+
+    def handle_form_confirm(self, chat_id: str, token: str) -> tuple[dict[str, Any], str, str]:
+        if not self.is_owner(chat_id):
+            return self._build_result_card("⛔ 无权限", "仅允许本人主会话确认写入。", "red"), "error", "无权限"
+        key = f"form_pending:{token}"
+        pending = self.store.get_kv(key)
+        if not pending or pending.get("chat_id") != chat_id:
+            return self._build_result_card("⏱️ 记录已失效", "该确认卡片已过期或已处理，请发送 `/add` 重新发起。", "grey"), "warning", "已失效"
+        if time.time() - float(pending.get("created_ts", 0)) > PENDING_TTL_SEC:
+            self.store.set_kv(key, None)
+            return self._build_result_card("⏱️ 确认超时", "超过 10 分钟未确认已自动取消，请发送 `/add` 重新发起。", "grey"), "warning", "已超时"
+
+        try:
+            res = self._run_ops(pending["sub_args"], apply=True)
+        except Exception as exc:
+            return self._build_result_card("🔴 写入失败", f"执行写入时出错：\n`{exc}`", "red"), "error", str(exc)[:100]
+
+        self.store.set_kv(key, None)
+        backup_name = Path(res["backup"]).name if res.get("backup") else "（无）"
+        body = (
+            f"{pending['summary']}\n\n"
+            f"---\n"
+            f"- ✅ 已原子写入 `{Path(res['file']).name}`\n"
+            f"- 💾 写前备份：`data/backups/{backup_name}`"
+        )
+        return self._build_result_card("✅ 已正式写入 Dashboard", body, "green"), "success", "写入成功！"
+
+    def handle_form_cancel(self, chat_id: str, token: str) -> tuple[dict[str, Any], str, str]:
+        key = f"form_pending:{token}"
+        pending = self.store.get_kv(key)
+        if pending and pending.get("chat_id") == chat_id:
+            self.store.set_kv(key, None)
+        return self._build_result_card("🗑️ 已取消", "本次实盘记录已取消，未修改任何文件。", "grey"), "info", "已取消"
 
     # --- Local service control (svc) ---
 

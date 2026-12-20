@@ -16,6 +16,12 @@ from lark_oapi.api.im.v1 import (
     CreateMessageRequestBody,
     P2ImMessageReceiveV1,
 )
+from lark_oapi.event.callback.model.p2_card_action_trigger import (
+    CallBackCard,
+    CallBackToast,
+    P2CardActionTrigger,
+    P2CardActionTriggerResponse,
+)
 
 from .config import Settings
 from .dashboard_cmds import DashboardCommander
@@ -88,6 +94,24 @@ class PersonalHubBot:
         if not resp.success():
             logger.warning("Card send failed (%s: %s); falling back to text", resp.code, resp.msg)
             self._send_text(chat_id, f"{title}\n\n{markdown_body}")
+
+    def _send_raw_card(self, chat_id: str, card: dict) -> None:
+        req = (
+            CreateMessageRequest.builder()
+            .receive_id_type("chat_id")
+            .request_body(
+                CreateMessageRequestBody.builder()
+                .receive_id(chat_id)
+                .msg_type("interactive")
+                .content(json.dumps(card, ensure_ascii=False))
+                .build()
+            )
+            .build()
+        )
+        resp = self.api_client.im.v1.message.create(req)
+        if not resp.success():
+            logger.error("Raw card send failed: code=%s msg=%s", resp.code, resp.msg)
+            self._send_text(chat_id, f"🔴 发送交互表单卡片失败（code={resp.code}: {resp.msg}）")
 
     def _send_text(self, chat_id: str, text: str) -> None:
         req = (
@@ -237,16 +261,9 @@ class PersonalHubBot:
                 "- `/lab` — Lab 纸面策略最新快照\n"
                 "- `/refresh` — 清理本地行情缓存\n\n"
                 "---\n\n"
-                "### 3. 实盘记账录入（零 LLM · 预览后 `/confirm` 写入）\n"
-                "- **开仓**：`/open holdem TQQQ 1130 53.88`\n"
-                "  格式：`/open <holdem|tmt> <标的> <股数> <价格> [日期] [备注]`\n"
-                "- **平仓**：`/close holdem TQQQ 55.20`\n"
-                "  格式：`/close <holdem|tmt> <标的> <价格> [日期] [备注]`\n"
-                "- **现金分红**：`/div holdem SGOV 215.40` 或 `/div pp SGOV 380.12`\n"
-                "  格式：`/div <holdem|tmt|pp> <标的> <金额> [日期] [备注]`\n"
-                "- **PP 买卖 / 红利再投**：`/pp_trade buy SGOV 100 100.29` ｜ `/pp_trade drip SGOV 3.8 100.25`\n"
-                "- **更新总资产**：`/balance 595000`\n"
-                "- **确认 / 取消**：`/confirm` ｜ `/cancel`\n\n"
+                "### 3. 实盘记账录入（零 LLM · 推荐使用 `/add` 表单卡片）\n"
+                "- **交互表单（推荐）**：`/add`（别名 `/record`）— 弹出下拉+输入框表单，点按钮即可预览并确认写入\n"
+                "- **快捷命令**：`/open` ｜ `/close` ｜ `/div` ｜ `/pp_trade` ｜ `/balance` ｜ `/confirm` ｜ `/cancel`\n\n"
                 "---\n\n"
                 "### 4. 本机运维与会话\n"
                 "- `/svc status` ｜ `/svc restart dashboard` ｜ `/svc restart bot`\n"
@@ -322,6 +339,13 @@ class PersonalHubBot:
                 self._send_card(chat_id, "行情缓存刷新", self.dashboard.run_refresh(), header_color="green")
             except Exception as exc:
                 self._send_text(chat_id, f"🔴 清理行情缓存失败：{exc}")
+            return
+
+        if lower in {"/add", "/record"}:
+            if not self.dashboard.is_owner(chat_id):
+                self._send_text(chat_id, "⛔ 仅允许在已配置的个人主会话中使用 `/add` 记账表单。")
+                return
+            self._send_raw_card(chat_id, self.dashboard.build_add_form_card())
             return
 
         if lower.startswith(("/open", "/close", "/pp_trade", "/dividend", "/div", "/balance")):
@@ -447,6 +471,45 @@ class PersonalHubBot:
             daemon=True,
         ).start()
 
+    def _on_card_action(self, data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+        resp = P2CardActionTriggerResponse()
+        event = data.event
+        if not event or not event.action:
+            return resp
+
+        chat_id = (event.context.open_chat_id if event.context else "") or ""
+        action = event.action
+        val = action.value or {}
+        kind = str(val.get("kind") or "")
+        form_value = action.form_value or {}
+
+        logger.info("Card callback received: kind=%s name=%s chat_id=%s", kind, action.name, chat_id)
+
+        updated_card = None
+        toast_type = "info"
+        toast_msg = ""
+
+        if kind == "form_preview" or action.name == "submit_record" or (form_value and not kind):
+            updated_card, toast_type, toast_msg = self.dashboard.handle_form_preview(chat_id, form_value)
+        elif kind == "form_confirm":
+            updated_card, toast_type, toast_msg = self.dashboard.handle_form_confirm(chat_id, str(val.get("token") or ""))
+        elif kind == "form_cancel":
+            updated_card, toast_type, toast_msg = self.dashboard.handle_form_cancel(chat_id, str(val.get("token") or ""))
+        else:
+            return resp
+
+        if toast_msg:
+            toast = CallBackToast()
+            toast.type = toast_type
+            toast.content = toast_msg
+            resp.toast = toast
+        if updated_card is not None:
+            card_obj = CallBackCard()
+            card_obj.type = "raw"
+            card_obj.data = updated_card
+            resp.card = card_obj
+        return resp
+
     def _setup_scheduler(self) -> None:
         if not self.settings.lark_default_chat_id:
             logger.warning(
@@ -529,6 +592,7 @@ class PersonalHubBot:
         handler = (
             lark.EventDispatcherHandler.builder("", "")
             .register_p2_im_message_receive_v1(self._on_message)
+            .register_p2_card_action_trigger(self._on_card_action)
             .build()
         )
         ws_client = lark.ws.Client(
