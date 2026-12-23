@@ -262,11 +262,27 @@ class InvestmentSkill:
             else ""
         )
 
+        daily_pnl = am_snapshot.get("daily_pnl") or {}
+        by_strat_pnl = daily_pnl.get("by_strategy") or {}
+        tot_pnl = daily_pnl.get("total_pnl_usd")
+        tot_pct = daily_pnl.get("total_pnl_pct")
+        if isinstance(tot_pnl, (int, float)) and isinstance(tot_pct, (int, float)):
+            pnl_icon = "🟢" if tot_pnl >= 0 else "🔴"
+            tot_pnl_str = f"{pnl_icon} `${tot_pnl:+,.2f}` (`{tot_pct:+.2f}%` vs 昨收)"
+        else:
+            tot_pnl_str = "—"
+
         sleeve_lines = []
         for s in sleeves:
+            strat_name = s.get("strategy")
+            sp = by_strat_pnl.get(strat_name) or {}
+            if isinstance(sp.get("pnl_usd"), (int, float)) and isinstance(sp.get("pnl_pct"), (int, float)):
+                sp_str = f" ｜ 当日 `${sp['pnl_usd']:+,.2f}` (`{sp['pnl_pct']:+.2f}%`)"
+            else:
+                sp_str = ""
             sleeve_lines.append(
-                f"  - **{s.get('strategy')}**：`${s.get('current_usd', 0):,.0f}` "
-                f"（{s.get('current_pct', 0):.2f}%，偏离 `{s.get('drift_pp', 0):+.2f}pp`）"
+                f"  - **{strat_name}**：`${s.get('current_usd', 0):,.0f}` "
+                f"（{s.get('current_pct', 0):.2f}%，偏离 `{s.get('drift_pp', 0):+.2f}pp`）{sp_str}"
             )
 
         lines = [
@@ -279,7 +295,8 @@ class InvestmentSkill:
             "",
             "---",
             "",
-            "### 2. 持仓与净值日结",
+            "### 2. 当日盈亏与持仓日结",
+            f"- **当日总盈亏变化**：{tot_pnl_str}",
             f"- **账户可投净值**：`{inv_str}` ｜ **闲置现金**：`{idle_str}`",
             f"- **当前持仓**：Hold'em `{holdem_pos}` ｜ TMT `{tmt_pos}` ｜ PP 常规持有",
             *sleeve_lines,
@@ -333,7 +350,8 @@ class InvestmentSkill:
             "### 2. 偏差与第一性原理信息收集（无偏差则简写 1–2 句执行微结构观察）\n"
             "- 若有偏差：拆解触发原因、事后盘面验证、需要留存的事实数据（明确不改规则，只归档信息）。\n\n"
             "---\n\n"
-            "### 3. 持仓日结与明日信号预告\n"
+            "### 3. 当日盈亏、持仓日结与明日信号预告\n"
+            "- **当日盈亏变化（直接引用 JSON `daily_pnl`，严禁口算）**：总盈亏（$ 与 %）+ Hold'em / TMT / Permanent Portfolio 各策略较昨收盈亏变化；\n"
             "- 账户净值、闲置现金、三袖套权重偏离、核心标的收盘涨跌；\n"
             "- 按今日收盘价计算的明日最新信号预告（是否有换仓）。\n\n"
             f"=== 今日盘前执行卡片 ===\n{pre_card[:3500]}\n\n"

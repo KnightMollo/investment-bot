@@ -171,6 +171,101 @@ def _run_base_brief(dashboard_dir: Path) -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
+def _collect_pp_holdings(dashboard_dir: Path) -> dict[str, float]:
+    """Compute current PP share holdings directly from pp_transactions.csv (read-only)."""
+    if str(dashboard_dir) not in sys.path:
+        sys.path.insert(0, str(dashboard_dir))
+    from modules.data_utils import load_transactions  # type: ignore
+    from modules.portfolio import compute_holdings  # type: ignore
+
+    tx = load_transactions("data/pp_transactions.csv")
+    if tx.empty:
+        return {}
+    # Pass dummy live_prices={}; we only need exact Shares per ticker.
+    df = compute_holdings(tx, {})
+    if df.empty:
+        return {}
+    return {
+        str(row["Ticker"]).strip().upper(): float(row["Shares"])
+        for _, row in df.iterrows()
+        if float(row["Shares"]) > 0
+    }
+
+
+def _compute_daily_pnl(
+    base_brief: dict[str, Any],
+    pp_holdings: dict[str, float],
+    market_bars: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute deterministic close-to-close daily PnL ($ and %) per strategy and total."""
+    strategy_positions: dict[str, dict[str, float]] = {
+        "Hold'em": {
+            str(k).strip().upper(): float(v)
+            for k, v in (base_brief.get("holdem", {}).get("open_positions") or {}).items()
+            if float(v) > 0
+        },
+        "TMT": {
+            str(k).strip().upper(): float(v)
+            for k, v in (base_brief.get("tmt", {}).get("open_positions") or {}).items()
+            if float(v) > 0
+        },
+        "Permanent Portfolio": pp_holdings,
+    }
+
+    by_strategy: dict[str, dict[str, Any]] = {}
+    total_pnl = 0.0
+    total_prev_mv = 0.0
+    total_close_mv = 0.0
+
+    for strat_name, positions in strategy_positions.items():
+        strat_pnl = 0.0
+        strat_prev_mv = 0.0
+        strat_close_mv = 0.0
+        legs: list[dict[str, Any]] = []
+
+        for tk, shares in positions.items():
+            bar = market_bars.get(tk) or {}
+            close_px = bar.get("close")
+            prev_px = bar.get("prev_close")
+            if isinstance(close_px, (int, float)) and isinstance(prev_px, (int, float)):
+                prev_mv = shares * float(prev_px)
+                close_mv = shares * float(close_px)
+                pnl = close_mv - prev_mv
+                pct = ((float(close_px) / float(prev_px)) - 1.0) * 100.0 if prev_px else 0.0
+                strat_prev_mv += prev_mv
+                strat_close_mv += close_mv
+                strat_pnl += pnl
+                legs.append({
+                    "ticker": tk,
+                    "shares": round(shares, 4),
+                    "prev_close": round(float(prev_px), 4),
+                    "close": round(float(close_px), 4),
+                    "pnl_usd": round(pnl, 2),
+                    "day_pct": round(pct, 2),
+                })
+
+        strat_pct = (strat_pnl / strat_prev_mv * 100.0) if strat_prev_mv > 0 else 0.0
+        by_strategy[strat_name] = {
+            "pnl_usd": round(strat_pnl, 2),
+            "pnl_pct": round(strat_pct, 2),
+            "prev_mv": round(strat_prev_mv, 2),
+            "close_mv": round(strat_close_mv, 2),
+            "legs": legs,
+        }
+        total_pnl += strat_pnl
+        total_prev_mv += strat_prev_mv
+        total_close_mv += strat_close_mv
+
+    total_pct = (total_pnl / total_prev_mv * 100.0) if total_prev_mv > 0 else 0.0
+    return {
+        "total_pnl_usd": round(total_pnl, 2),
+        "total_pnl_pct": round(total_pct, 2),
+        "total_prev_mv": round(total_prev_mv, 2),
+        "total_close_mv": round(total_close_mv, 2),
+        "by_strategy": by_strategy,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dashboard-dir", required=True)
@@ -191,9 +286,10 @@ def main() -> None:
 
     base_brief = _run_base_brief(dashboard_dir)
     trades = _collect_trades(data_dir, start_date, target_date)
+    pp_holdings = _collect_pp_holdings(dashboard_dir)
 
-    # Include currently held tickers from base_brief
-    extra_tickers = list(trades["traded_tickers"])
+    # Include currently held tickers from base_brief and PP
+    extra_tickers = list(trades["traded_tickers"]) + list(pp_holdings.keys())
     for strat_key in ("holdem", "tmt"):
         strat = base_brief.get(strat_key, {})
         open_pos = strat.get("open_positions")
@@ -207,6 +303,7 @@ def main() -> None:
                     extra_tickers.append(clean)
 
     market_bars = _collect_market_bars(dashboard_dir, CORE_TICKERS + extra_tickers)
+    daily_pnl = _compute_daily_pnl(base_brief, pp_holdings, market_bars)
 
     payload: dict[str, Any] = {
         "mode": "weekly" if args.weekly else "aftermarket",
@@ -214,6 +311,7 @@ def main() -> None:
         "target_date": target_date,
         "trades": trades,
         "market_bars": market_bars,
+        "daily_pnl": daily_pnl,
         "post_close_brief": base_brief,
     }
     if args.weekly:
