@@ -97,6 +97,59 @@ class InvestmentSkill:
             return " + ".join(f"{k} ({int(v) if float(v).is_integer() else v:g})" for k, v in open_pos.items())
         return str(strat.get("next_hold") or "CASH")
 
+    @staticmethod
+    def _summarize_strategy_order(name: str, strat: dict[str, Any]) -> str | None:
+        order = strat.get("order") or {}
+        action = str(order.get("action") or "hold").lower()
+        if action in {"hold", "none", ""}:
+            return None
+        sells = list((order.get("sells") or {}).keys())
+        sell_part = f"卖 {'+'.join(sells)} → " if sells else ""
+        if order.get("mode") == "split":
+            legs = [
+                f"{leg.get('ticker')} ({leg.get('delta_shares'):+g}股)"
+                for leg in (order.get("legs") or [])
+                if leg.get("delta_shares")
+            ]
+            buy_part = " + ".join(legs) if legs else str(strat.get("next_hold") or "")
+            return f"**{name}**：{sell_part}买 {buy_part}"
+        tk = order.get("ticker") or strat.get("next_hold") or ""
+        shares = order.get("planned_shares") or order.get("shares") or order.get("delta_shares")
+        sh_part = f" {int(shares) if isinstance(shares, (int, float)) and float(shares).is_integer() else shares}股" if shares else ""
+        return f"**{name}**：{sell_part}{action.upper()} `{tk}`{sh_part}"
+
+    @classmethod
+    def summarize_premarket_action(cls, snapshot: dict[str, Any]) -> tuple[bool, str, str]:
+        """Return (has_action, short_title_badge, prominent_top_banner_md)."""
+        actions: list[str] = []
+        h_act = cls._summarize_strategy_order("Hold'em", snapshot.get("holdem") or {})
+        t_act = cls._summarize_strategy_order("TMT", snapshot.get("tmt") or {})
+        if h_act:
+            actions.append(h_act)
+        if t_act:
+            actions.append(t_act)
+        if (snapshot.get("pp") or {}).get("rebalance_due"):
+            actions.append("**PP**：触发 15–35% 带再平衡")
+
+        # Also check Friday sleeve rebalance flag
+        flags = snapshot.get("flags") or []
+        if any(str(f.get("code", "")).upper() == "SLEEVE_OUT_OF_BAND" for f in flags):
+            actions.append("**组合再平衡**：袖套偏离超 ±5pp")
+
+        has_action = bool(actions) or bool(snapshot.get("action_required"))
+        if not has_action:
+            return (
+                False,
+                "🟢 今日无操作",
+                "> 🟢 **今日操作：无操作（全部维持持有）**",
+            )
+        detail = " ｜ ".join(actions) if actions else "请核对下方具体下单步骤"
+        return (
+            True,
+            "⚡ 今日有操作",
+            f"> ⚡ **今日操作**：{detail}",
+        )
+
     def format_fast_path_card(
         self,
         snapshot: dict[str, Any],
@@ -120,10 +173,13 @@ class InvestmentSkill:
         note_line = "；".join(notes[:2]) if notes else "无异常提醒。"
 
         inv_str = f"${investable:,.2f}" if isinstance(investable, (int, float)) else str(investable)
+        _, _, action_banner = self.summarize_premarket_action(snapshot)
         lines = [
-            f"🟢 **今日无操作（{ts}）**",
-            f"- 持仓维持不变：Hold'em `{holdem_pos}` / TMT `{tmt_pos}` / PP 正常（净值 `{inv_str}`，最大袖套偏离 `{max_drift:.2f}pp`）",
-            f"- 备注：{note_line}",
+            action_banner,
+            "",
+            f"- **时间**：`{ts}` ｜ **净值**：`{inv_str}`（最大袖套偏离 `{max_drift:.2f}pp`）",
+            f"- **当前持仓**：Hold'em `{holdem_pos}` ｜ TMT `{tmt_pos}` ｜ PP 常规持有",
+            f"- **备注**：{note_line}",
         ]
         pending = snapshot.get("governance", {}).get("overrides", {}).get("pending_eval", 0)
         if pending:
@@ -221,7 +277,9 @@ class InvestmentSkill:
             user_prompt=user_prompt,
             working_dir=self.root,
         )
-        return self._clean_markdown(raw, trim_before_marker="**状态灯**")
+        body = self._clean_markdown(raw, trim_before_marker="**状态灯**")
+        _, _, action_banner = self.summarize_premarket_action(snapshot)
+        return f"{action_banner}\n\n{body}"
 
     def format_quiet_aftermarket_card(self, am_snapshot: dict[str, Any]) -> str:
         target_date = am_snapshot.get("target_date", "")

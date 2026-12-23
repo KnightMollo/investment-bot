@@ -169,8 +169,9 @@ class PersonalHubBot:
             llm = build_llm(self.settings, self._provider_override)
             card_md = self.investment.generate_card(snapshot, llm, force_llm=force_llm, radar=radar)
             self.store.save_daily_premarket(today_et, snapshot, card_md)
+            _, title_badge, _ = self.investment.summarize_premarket_action(snapshot)
             color = self._pick_header_color(card_md)
-            self._send_card(chat_id, f"美股盘前执行卡片 · {today_et}", card_md, header_color=color)
+            self._send_card(chat_id, f"美股盘前 · {title_badge} · {today_et}", card_md, header_color=color)
             self.store.add_message(chat_id, "assistant", f"[盘前卡片 {today_et}]\n{card_md}")
             if scheduled:
                 self.store.set_kv("last_scheduled_brief_date", today_et)
