@@ -30,7 +30,7 @@ copilot login
 - `/weekly`：立即生成过去 7 天每周投资周报
 - `/idea <内容>` / `/idea list`：记录策略灵感（自动检索 `Research/` 去重，留待解冻复核日统一评估）
 - `/status` / `/holdem` / `/tmt` / `/pp` / `/lab`：免 Tailscale 秒查净值、策略信号与 Lab 快照（零 LLM）
-- `/tx` / `/tx div`（别名 `/transactions`、`/history`）：查看最近交易与分红流水，卡片底部带「全部 / 仅分红 / Hold'em / TMT / PP」一键筛选按钮
+- `/transaction` / `/transaction div`（别名 `/transactions`、`/tx`）：查看最近交易与分红流水，卡片底部带「全部 / 仅分红 / Hold'em / TMT / PP」一键筛选按钮
 - `/refresh`：清理本地行情缓存（等同 Dashboard 的 Refresh prices）
 - `/add`（别名 `/record`）：弹出原生 Lark 交互表单卡片（下拉选操作类型与策略 Hold'em/TMT/PP + 填标的/股数/价格/日期，点击「预览并核对」→ 一键「确认写入」，无需手敲命令；需在 Lark 开放平台「回调配置」启用长连接回调 `card.action.trigger`）
 - `/open` / `/close` / `/div` / `/pp_trade` / `/balance`：命令行快捷记账方式（同样支持预览后 `/confirm`）

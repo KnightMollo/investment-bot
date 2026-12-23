@@ -258,7 +258,7 @@ class PersonalHubBot:
                 "### 2. 免 Tailscale 查 Dashboard（零 LLM）\n"
                 "- `/status` — 账户净值、袖套偏离与 flags\n"
                 "- `/holdem` ｜ `/tmt` ｜ `/pp` — 各策略持仓、信号与关键指标\n"
-                "- `/tx` ｜ `/tx div` — 查看最近交易与分红流水（支持卡片一键筛选，别名 `/transactions`）\n"
+                "- `/transaction` ｜ `/transaction div` — 查看最近交易与分红流水（支持卡片一键筛选）\n"
                 "- `/lab` — Lab 纸面策略最新快照\n"
                 "- `/refresh` — 清理本地行情缓存\n\n"
                 "---\n\n"
@@ -328,7 +328,9 @@ class PersonalHubBot:
                 self._send_text(chat_id, f"🔴 查询 {lower} 失败：{exc}")
             return
 
-        if lower in {"/tx", "/transactions", "/history"} or lower.startswith(("/tx ", "/transactions ", "/history ")):
+        if lower in {"/transaction", "/transactions", "/tx", "/history"} or lower.startswith(
+            ("/transaction ", "/transactions ", "/tx ", "/history ")
+        ):
             try:
                 strat, only_div, limit = self.dashboard.parse_tx_args(text)
                 self._send_raw_card(chat_id, self.dashboard.build_tx_card(strategy=strat, only_div=only_div, limit=limit))
