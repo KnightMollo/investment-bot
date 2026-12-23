@@ -144,6 +144,134 @@ class DashboardCommander:
             )
         return "\n".join(lines)
 
+    def parse_tx_args(self, text: str) -> tuple[str, bool, int]:
+        """Parse `/tx [all|holdem|tmt|pp] [div] [limit]`."""
+        strategy = "all"
+        only_div = False
+        limit = 15
+        for tok in text.strip().split()[1:]:
+            low = tok.lower()
+            if low in {"all", "holdem", "tmt", "pp"}:
+                strategy = low
+            elif low in {"div", "dividend", "dividends", "分红"}:
+                only_div = True
+            elif low.isdigit():
+                limit = max(1, min(int(low), 30))
+        return strategy, only_div, limit
+
+    def build_tx_card(self, strategy: str = "all", only_div: bool = False, limit: int = 15) -> dict[str, Any]:
+        sub_args = ["tx", "--strategy", strategy, "--limit", str(limit)]
+        if only_div:
+            sub_args.append("--only-div")
+        res = self._run_ops(sub_args, apply=False)
+        items = res.get("items") or []
+        total = int(res.get("total_matched", 0))
+
+        strat_label = {"all": "全部策略", "holdem": "Hold'em", "tmt": "TMT", "pp": "PP"}.get(strategy, strategy.upper())
+        mode_label = " · 仅分红 💵" if only_div else ""
+        title = f"📒 交易与分红流水（{strat_label}{mode_label}）"
+
+        if not items:
+            body_md = f"当前筛选（**{strat_label}{mode_label}**）下暂无记录。"
+        else:
+            lines = [f"共匹配 `{total}` 条，展示最近 `{len(items)}` 条："]
+            for it in items:
+                dt_s = it.get("date") or "—"
+                st = it.get("strategy", "")
+                tk = it.get("ticker", "")
+                kind = it.get("kind", "")
+                note = f" · {it['note']}" if it.get("note") else ""
+
+                if kind == "DIVIDEND":
+                    amt = it.get("pnl") if it.get("pnl") is not None else it.get("amount")
+                    amt_s = f"`${amt:,.2f}`" if isinstance(amt, (int, float)) else "—"
+                    lines.append(f"- `{dt_s}` **[{st}]** 💵 分红 **{tk}** {amt_s}{note}")
+                elif kind == "DRIP":
+                    sh = it.get("shares")
+                    px = it.get("price")
+                    amt = it.get("amount")
+                    amt_s = f" (`${amt:,.2f}`)" if isinstance(amt, (int, float)) else ""
+                    lines.append(f"- `{dt_s}` **[{st}]** 🔁 股息再投 **{tk}** `{sh:g}` × `${px}`{amt_s}{note}")
+                elif kind == "OPEN":
+                    sh = it.get("shares")
+                    px = it.get("open_price")
+                    lines.append(f"- `{dt_s}` **[{st}]** 📈 开仓 **{tk}** `{sh:g}` × `${px}` *(持仓中)*{note}")
+                elif kind == "CLOSE":
+                    sh = it.get("shares")
+                    px = it.get("close_price")
+                    pnl = it.get("pnl")
+                    ret = it.get("return_pct")
+                    pnl_s = f" ｜ PnL `${pnl:+,.2f}`" if isinstance(pnl, (int, float)) else ""
+                    ret_s = f" (`{ret:+.2f}%`)" if isinstance(ret, (int, float)) else ""
+                    lines.append(f"- `{dt_s}` **[{st}]** 📉 平仓 **{tk}** `{sh:g}` @ `${px}`{pnl_s}{ret_s}{note}")
+                elif kind in {"BUY", "SELL"}:
+                    icon = "🟢 买入" if kind == "BUY" else "🔴 卖出"
+                    sh = it.get("shares")
+                    px = it.get("price")
+                    amt = it.get("amount")
+                    amt_s = f" (`${amt:,.2f}`)" if isinstance(amt, (int, float)) else ""
+                    lines.append(f"- `{dt_s}` **[{st}]** {icon} **{tk}** `{sh:g}` × `${px}`{amt_s}{note}")
+            body_md = "\n".join(lines)
+
+        def _filter_btn(label: str, f_strat: str, f_div: bool) -> dict[str, Any]:
+            active = (strategy == f_strat and only_div == f_div)
+            return {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "elements": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": label},
+                        "type": "primary" if active else "default",
+                        "width": "fill",
+                        "behaviors": [
+                            {
+                                "type": "callback",
+                                "value": {
+                                    "kind": "tx_filter",
+                                    "strategy": f_strat,
+                                    "only_div": f_div,
+                                    "limit": limit,
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": "turquoise" if only_div else "blue",
+            },
+            "body": {
+                "elements": [
+                    {"tag": "markdown", "content": body_md},
+                    {"tag": "hr"},
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "bisect",
+                        "columns": [
+                            _filter_btn("全部", "all", False),
+                            _filter_btn("仅分红 💵", "all", True),
+                        ],
+                    },
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "trisect",
+                        "columns": [
+                            _filter_btn("Hold'em", "holdem", only_div),
+                            _filter_btn("TMT", "tmt", only_div),
+                            _filter_btn("PP", "pp", only_div),
+                        ],
+                    },
+                ]
+            },
+        }
+
     # --- Write commands with 2-step preview + /confirm ---
 
     def _split_optional_date_and_note(self, tail: list[str]) -> tuple[str, str]:

@@ -368,6 +368,135 @@ def _cmd_dividend(
     }
 
 
+def _cmd_tx(
+    dashboard_dir: Path,
+    strategy: str,
+    only_div: bool,
+    limit: int,
+) -> dict[str, Any]:
+    from modules.csv_repository import CsvRepository  # type: ignore
+
+    strat_filter = strategy.strip().lower()
+    if strat_filter not in {"all", "holdem", "tmt", "pp"}:
+        raise ValueError(f"strategy must be all/holdem/tmt/pp, got {strategy!r}")
+    max_rows = max(1, min(int(limit), 30))
+
+    items: list[dict[str, Any]] = []
+
+    def _safe_str(v: Any) -> str:
+        return "" if pd.isna(v) else str(v).strip()
+
+    def _safe_float(v: Any) -> float | None:
+        if pd.isna(v) or str(v).strip() == "":
+            return None
+        try:
+            return float(v)
+        except Exception:
+            return None
+
+    for strat_key in ("holdem", "tmt"):
+        if strat_filter not in {"all", strat_key}:
+            continue
+        csv_path = dashboard_dir / STRATEGY_FILES[strat_key]
+        if not csv_path.exists():
+            continue
+        df = CsvRepository(csv_path, columns=TRADE_COLUMNS).read()
+        for idx, r in df.iterrows():
+            tk = _safe_str(r.get("Ticker")).upper()
+            open_dt = _safe_str(r.get("Open Date"))[:10]
+            close_dt = _safe_str(r.get("Close Date"))[:10]
+            note = _safe_str(r.get("Note"))
+            pnl = _safe_float(r.get("Trade PnL"))
+            ret = _safe_float(r.get("Return %"))
+            shares = _safe_float(r.get("Shares"))
+            open_px = _safe_float(r.get("Open Price"))
+            close_px = _safe_float(r.get("Close Price"))
+
+            is_div = "dividend" in note.lower()
+            if only_div and not is_div:
+                continue
+
+            sort_date = close_dt or open_dt
+            if is_div:
+                kind = "DIVIDEND"
+            elif close_dt:
+                kind = "CLOSE"
+            else:
+                kind = "OPEN"
+
+            items.append({
+                "strategy": strat_key.upper(),
+                "date": sort_date,
+                "open_date": open_dt,
+                "close_date": close_dt,
+                "kind": kind,
+                "is_div": is_div,
+                "ticker": tk,
+                "shares": shares,
+                "open_price": open_px,
+                "close_price": close_px,
+                "pnl": pnl,
+                "return_pct": ret,
+                "note": note,
+                "_order": int(idx),
+            })
+
+    if strat_filter in {"all", "pp"}:
+        pp_path = dashboard_dir / PP_FILE
+        if pp_path.exists():
+            df = CsvRepository(pp_path, columns=PP_COLUMNS).read()
+            for idx, r in df.iterrows():
+                tk = _safe_str(r.get("Ticker")).upper()
+                dt_str = _safe_str(r.get("Date"))[:10]
+                action = _safe_str(r.get("Action"))
+                notes = _safe_str(r.get("Notes"))
+                shares = _safe_float(r.get("Shares"))
+                price = _safe_float(r.get("Price"))
+                amount = _safe_float(r.get("Amount"))
+                if amount is None and shares is not None and price is not None:
+                    amount = round(shares * price, 2)
+
+                act_low = action.lower()
+                is_div = ("dividend" in act_low) or ("dividend" in notes.lower())
+                if only_div and not is_div:
+                    continue
+
+                if act_low == "dividend reinvest":
+                    kind = "DRIP"
+                elif is_div:
+                    kind = "DIVIDEND"
+                elif act_low == "sell":
+                    kind = "SELL"
+                else:
+                    kind = "BUY"
+
+                items.append({
+                    "strategy": "PP",
+                    "date": dt_str,
+                    "kind": kind,
+                    "is_div": is_div,
+                    "ticker": tk,
+                    "shares": shares,
+                    "price": price,
+                    "amount": amount,
+                    "note": notes,
+                    "_order": int(idx),
+                })
+
+    items.sort(key=lambda x: (x.get("date") or "", x.get("_order", 0)), reverse=True)
+    for it in items:
+        it.pop("_order", None)
+
+    return {
+        "ok": True,
+        "action": "tx",
+        "strategy": strat_filter,
+        "only_div": only_div,
+        "total_matched": len(items),
+        "items": items[:max_rows],
+    }
+
+
 def _cmd_balance(
     dashboard_dir: Path,
     amount: float,
@@ -447,6 +576,11 @@ def main() -> None:
     p_div.add_argument("--date", default="")
     p_div.add_argument("--note", default="")
 
+    p_tx = sub.add_parser("tx")
+    p_tx.add_argument("--strategy", default="all")
+    p_tx.add_argument("--only-div", action="store_true")
+    p_tx.add_argument("--limit", type=int, default=15)
+
     p_bal = sub.add_parser("balance")
     p_bal.add_argument("amount", type=float)
     p_bal.add_argument("--date", default="")
@@ -462,6 +596,8 @@ def main() -> None:
             res = _cmd_refresh(dashboard_dir)
         elif args.cmd == "lab":
             res = _cmd_lab(dashboard_dir)
+        elif args.cmd == "tx":
+            res = _cmd_tx(dashboard_dir, args.strategy, args.only_div, args.limit)
         elif args.cmd == "open":
             res = _cmd_open(dashboard_dir, args.strategy, args.ticker, args.shares, args.price, args.date, args.note, args.apply, backup_dir)
         elif args.cmd == "close":
